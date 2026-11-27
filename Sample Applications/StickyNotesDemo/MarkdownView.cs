@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
@@ -16,12 +17,13 @@ public static class MarkdownView
 {
     private static readonly MarkdownPipeline Pipeline = new MarkdownPipelineBuilder().UsePipeTables().UseTaskLists()
         .UseEmphasisExtras().UsePreciseSourceLocation().Build();
+    private static readonly Regex BlankInlineMarkup = new(@"\A(?:\s|<br>|</?(?:strong|em|u|s)>)*\z", RegexOptions.NonBacktracking);
     private static readonly double[] HeadingSizes = [26, 22, 19, 17, 15, 14];
     private static readonly DependencyProperty ParagraphFormatProperty = DependencyProperty.RegisterAttached(
         "ParagraphFormat", typeof(object), typeof(MarkdownView),
         new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsMeasure));
     internal static readonly FontFamily CodeFont = new("Consolas");
-    internal static readonly Brush InlineCodeBackground = new SolidColorBrush(Color.FromArgb(18, 0, 0, 0));
+    internal static readonly Brush InlineCodeBackground = new SolidColorBrush(Color.FromArgb(64, 0, 0, 0));
     internal sealed record CodeBlockInfo(string Language);
     internal sealed record LinkInfo(string Url, bool IsImage);
     internal enum BlockStyle { Quote, Divider }
@@ -31,6 +33,16 @@ public static class MarkdownView
 
     public static FlowDocument Render(string markdown)
         => Render(Markdig.Markdown.Parse(markdown, Pipeline));
+
+    internal static bool IsBlankNote(string markdown)
+    {
+        if (string.IsNullOrWhiteSpace(markdown)) return true;
+        // Check only the editor's break and inline format markers. Rendering
+        // distinguishes actual whitespace from visible markup in indented code.
+        return BlankInlineMarkup.IsMatch(markdown) && Render(markdown).Blocks.All(block =>
+            block is Paragraph paragraph && FormatOf(paragraph) == null && paragraph.Inlines.All(inline =>
+                inline is LineBreak || inline is Run run && string.IsNullOrWhiteSpace(run.Text)));
+    }
 
     internal static FlowDocument ReadFormattedPaste(string text, bool allowIndentedCode)
     {

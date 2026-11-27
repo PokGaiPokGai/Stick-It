@@ -15,7 +15,7 @@ internal sealed class NoteChrome : Grid
         new PropertyMetadata(0d, (d, _) => ((NoteChrome)d).UpdateSurface()));
 
     private readonly RectangleGeometry outline = new() { RadiusX = Corner, RadiusY = Corner };
-    private readonly TranslateTransform upper = new(), lower = new();
+    private readonly RectangleGeometry footerClip = new() { RadiusX = Corner, RadiusY = Corner };
     private readonly FrameworkElement header, footer;
     private readonly RowDefinition topRow = new(), bottomRow = new();
     private AnimationClock transition;
@@ -32,16 +32,15 @@ internal sealed class NoteChrome : Grid
         RowDefinitions.Add(bottomRow);
         SetRow(paper, 1);
         Children.Add(paper);
-        AddControls(header, upper, 0);
-        AddControls(footer, lower, 2);
+        AddControls(header, outline, 0);
+        AddControls(footer, footerClip, 2);
         SetSlotHeight(BarHeight);
     }
 
-    private void AddControls(FrameworkElement controls, TranslateTransform shift, int row)
+    private void AddControls(FrameworkElement controls, Geometry clip, int row)
     {
-        controls.RenderTransform = shift;
         controls.Visibility = Visibility.Hidden;
-        var slot = new Grid { ClipToBounds = true };
+        var slot = new Grid { ClipToBounds = true, Clip = clip };
         slot.Children.Add(controls);
         SetRow(slot, row);
         Children.Add(slot);
@@ -60,17 +59,19 @@ internal sealed class NoteChrome : Grid
         UpdateSurface();
     }
 
-    // Draw one continuous sheet. Its animated outline does not clip, transform
-    // or invalidate the document visual. The same outline defines mouse input.
+    // Draw one continuous sheet. Its outline clips the fixed controls and
+    // defines mouse input while the document keeps its own layout.
     protected override void OnRender(DrawingContext dc) => dc.DrawGeometry(Background, null, outline);
     internal bool ContainsSurface(Point point) => outline.FillContains(point);
 
     private void UpdateSurface()
     {
         double inset = SlotHeight * (1 - (double)GetValue(RevealProperty));
-        upper.Y = inset;
-        lower.Y = -inset;
-        outline.Rect = new Rect(0, inset, RenderSize.Width, Math.Max(0, RenderSize.Height - 2 * inset));
+        var surface = new Rect(0, inset, RenderSize.Width, Math.Max(0, RenderSize.Height - 2 * inset));
+        outline.Rect = surface;
+        // Express the same outline in the bottom slot's coordinates.
+        surface.Offset(0, SlotHeight - RenderSize.Height);
+        footerClip.Rect = surface;
     }
 
     internal void SetEditing(bool editing, bool animate)

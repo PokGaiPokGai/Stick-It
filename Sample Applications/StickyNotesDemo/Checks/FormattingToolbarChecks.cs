@@ -16,6 +16,65 @@ using StickyNotesDemo;
 
 internal static partial class Checks
 {
+    private static void TestInlineCodeAppearance(string output)
+    {
+        const string sample = "## Terrain 快捷键速记\n\n- 按 \u0060[\u0060 缩小，按 \u0060]\u0060 放大";
+        static bool HasCodeBackground(Run run) => Equals(run.Background, MarkdownView.InlineCodeBackground);
+        static double Linear(byte channel)
+        {
+            var value = channel / 255.0;
+            return value <= .04045 ? value / 12.92 : Math.Pow((value + .055) / 1.055, 2.4);
+        }
+        static double Luminance(Color color) => .2126 * Linear(color.R) + .7152 * Linear(color.G) + .0722 * Linear(color.B);
+
+        var note = new Window2(new NoteData { Markdown = sample, Color = "#EEE8FB" });
+        Render((FrameworkElement)note.Content, 296, 216, Path.Combine(output, "inline-code-preview.png"));
+        var editor = Find<RichTextBox>((DependencyObject)note.Content);
+        var entry = (Paragraph)((List)editor.Document.Blocks.LastBlock).ListItems.FirstListItem.Blocks.FirstBlock;
+        var keys = entry.Inlines.OfType<Run>().Where(run => run.Text is "[" or "]").ToArray();
+        Assert(keys.Length == 2 && keys.All(run => HasCodeBackground(run) && Equals(run.Foreground, editor.Document.Foreground)),
+            "single-character code uses its own background and inherits normal dark text");
+        var tint = ((SolidColorBrush)keys[0].Background).Color;
+        var inkLuminance = Luminance(((SolidColorBrush)editor.Document.Foreground).Color) + .05;
+        var paperBrightness = 1 - tint.A / 255.0;
+        Assert(tint.R == 0 && tint.G == 0 && tint.B == 0 && NoteData.Colors.All(color =>
+        {
+            var paper = (Color)ColorConverter.ConvertFromString(color);
+            var chip = Color.FromRgb((byte)Math.Round(paper.R * paperBrightness),
+                (byte)Math.Round(paper.G * paperBrightness), (byte)Math.Round(paper.B * paperBrightness));
+            var chipLuminance = Luminance(chip) + .05;
+            return (Luminance(paper) + .05) / chipLuminance is >= 1.7 and <= 2.0 && chipLuminance / inkLuminance >= 6;
+        }), "the inline background remains distinct from every paper color while keeping dark text legible");
+
+        var previewRow = (Paragraph)((List)note.CreatePreview().Blocks.LastBlock).ListItems.FirstListItem.Blocks.FirstBlock;
+        Assert(previewRow.Inlines.OfType<Run>().Where(run => run.Text is "[" or "]").Count(run =>
+            HasCodeBackground(run) && Equals(run.Foreground, editor.Document.Foreground)) == 2,
+            "the library preview preserves the inline background and dark text");
+
+        var editing = new EditorSession("按 \\[ 缩小");
+        var symbol = editing.Body().Inlines.OfType<Run>().Single(run => run.Text.Contains('['));
+        var start = symbol.ContentStart.GetPositionAtOffset(symbol.Text.IndexOf('['));
+        editing.Editor.Selection.Select(start, start.GetPositionAtOffset(1));
+        Assert(editing.Editor.Selection.Text == "[", "selects the single opening bracket before applying code");
+        var toggle = FormatToggle(FindFormatButton(FormattingBar(editing.Window), "行内代码"));
+        toggle.Toggle();
+        Assert(editing.Body().Inlines.OfType<Run>().Any(run => run.Text == "[" &&
+            HasCodeBackground(run) && Equals(run.Foreground, editing.Editor.Document.Foreground)),
+            "the toolbar adds the inline background while retaining the selected symbol's dark text");
+        toggle.Toggle();
+        Assert(editing.Window.PlainText == "按 [ 缩小" && editing.Body().Inlines.OfType<Run>().All(run =>
+            !Equals(run.Background, MarkdownView.InlineCodeBackground) && Equals(run.Foreground, editing.Editor.Document.Foreground)),
+            "clearing inline code in the toolbar restores standard text and its original color");
+
+        var links = MarkdownView.Render("[\u0060打开\u0060](https://example.test)");
+        var link = (Hyperlink)((Paragraph)links.Blocks.FirstBlock).Inlines.FirstInline;
+        var label = (Run)link.Inlines.FirstInline;
+        Assert(HasCodeBackground(label) && Equals(label.Foreground, link.Foreground),
+            "a rendered code link preserves its inherited link color");
+        editing.Window.DisposeWindow();
+        note.DisposeWindow();
+    }
+
     private static void TestFormattingToolbar(string output)
     {
         var note = new EditorSession("## 标题\n\n正文\n\n- 项目\n\n1. 编号\n\n- [x] 完成\n\n```cs\nvar x = 1;\n```");

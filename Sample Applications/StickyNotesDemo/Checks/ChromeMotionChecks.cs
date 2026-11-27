@@ -50,7 +50,8 @@ internal static partial class Checks
             var probe = new LayoutProbe { Child = editor };
             body.Children.Insert(0, probe);
             var footer = FormattingScroller(note);
-            var header = Find<Button>(chrome).Parent as Grid;
+            var close = Find<Button>(chrome);
+            var format = FindFormatButton((Panel)footer.Content, "标题");
             var doc = editor.Document;
             int changes = 0;
             editor.TextChanged += (_, _) => changes++;
@@ -61,15 +62,18 @@ internal static partial class Checks
             chrome.Arrange(new Rect(size));
             chrome.UpdateLayout();
             double Y(FrameworkElement e) => e.TranslatePoint(new Point(), chrome).Y - chrome.SlotHeight;
+            (Point Close, Point Format) ButtonPositions() =>
+                (close.TranslatePoint(new Point(), chrome), format.TranslatePoint(new Point(), chrome));
             double GlyphY(TextPointer p) => editor.TranslatePoint(p.GetCharacterRect(LogicalDirection.Forward).Location, body).Y + Y(body);
             var first = doc.Blocks.FirstBlock.ContentStart.GetInsertionPosition(LogicalDirection.Forward);
             var firstY = GlyphY(first);
             var viewport = new Size(editor.ViewportWidth, editor.ViewportHeight);
 
-            // Compare every alpha value with a single rounded rectangle. Checking
+            // Compare the silhouette with a single rounded rectangle. Checking
             // just the top and bottom pixels misses a gap or a notch at either seam.
             byte[] bodyPixels = null;
-            (int Top, int Bottom) PaintedEdges()
+            byte[] expandedPixels = null;
+            (int Top, int Bottom) PaintedEdges(bool captureButtons = false)
             {
                 var h = (int)chrome.ActualHeight;
                 var picture = new RenderTargetBitmap(width, h, 96, 96, PixelFormats.Pbgra32);
@@ -84,8 +88,16 @@ internal static partial class Checks
                 var mask = new byte[pixels.Length];
                 expected.CopyPixels(mask, stride, 0);
                 for (int i = 3; i < mask.Length; i += 4)
-                    if (Math.Abs(mask[i] - pixels[i]) > 1)
+                {
+                    int y = i / stride, paperAlpha = mask[i];
+                    // At a fractional toolbar edge, a clipped glyph can contribute
+                    // its coverage on top of the already antialiased paper pixel.
+                    int maximumAlpha = y < top || y >= h - top
+                        ? paperAlpha + (paperAlpha * (255 - paperAlpha) + 254) / 255
+                        : paperAlpha;
+                    if (pixels[i] < paperAlpha - 1 || pixels[i] > maximumAlpha + 1)
                         throw new Exception($"Broken paper silhouette at ({i / 4 % width}, {i / stride}): alpha {pixels[i]} vs {mask[i]}.");
+                }
                 foreach (var x in new[] { 4, width - 5 })
                     for (int y = 0; y < h; y++)
                     {
@@ -97,10 +109,36 @@ internal static partial class Checks
                 picture.CopyPixels(new Int32Rect(17, top + 7, width - 36, paperHeight - 14), text, (width - 36) * 4, 0);
                 bodyPixels ??= text;
                 if (!text.SequenceEqual(bodyPixels)) throw new Exception("A text pixel changed during the toolbar transition.");
+                if (captureButtons)
+                {
+                    expandedPixels = pixels;
+                    bool HasButtonInk(int y) => Enumerable.Range(0, stride * top / 4)
+                        .Any(i => pixels[y * stride + i * 4 + 3] == 255 && pixels[y * stride + i * 4 + 2] < 100);
+                    Assert(HasButtonInk(0) && HasButtonInk(h - top), "both fixed toolbars paint their icons in the expanded note");
+                }
+                else
+                {
+                    for (var y = 0; y < h; y++)
+                    {
+                        if (y >= top && y < h - top) continue;
+                        for (var x = 0; x < width; x++)
+                        {
+                            var i = y * stride + x * 4;
+                            if (mask[i + 3] == 255 && !pixels.AsSpan(i, 4).SequenceEqual(expandedPixels.AsSpan(i, 4)))
+                                throw new Exception($"A toolbar pixel moved at ({x}, {y}) instead of being revealed in place.");
+                        }
+                    }
+                }
                 var opaque = Enumerable.Range(0, h).Where(y => pixels[y * stride + width / 2 * 4 + 3] > 127);
                 return (opaque.First() - top, opaque.Last() - top);
             }
 
+            chrome.SetEditing(true, false);
+            chrome.UpdateLayout();
+            var anchors = ButtonPositions();
+            var openEdges = PaintedEdges(captureButtons: true);
+            chrome.SetEditing(false, false);
+            chrome.UpdateLayout();
             var closedEdges = PaintedEdges();
             Assert(closedEdges == (0, paperHeight - 1), "only the 200 by 160 paper is painted before editing");
             chrome.SetEditing(true, true);
@@ -108,38 +146,38 @@ internal static partial class Checks
             Sample(chrome, opening, 0);
             var before = (probe.Measures, probe.Arranges);
             var initial = PaintedEdges();
-            Assert(initial == closedEdges && Math.Abs(GlyphY(first) - firstY) < .01, "the opening frame paints only the original paper at the original coordinates");
-            double lastTop = Y(header), lastBottom = Y(footer);
+            Assert(initial == closedEdges && ButtonPositions() == anchors && Math.Abs(GlyphY(first) - firstY) < .01,
+                "the first opening frame keeps the controls at their fully expanded coordinates");
             var lastEdges = initial;
             for (int i = 1; i <= 8; i++)
             {
                 Sample(chrome, opening, i / 10.0);
                 var edges = PaintedEdges();
-                if (Y(header) >= lastTop || Y(footer) <= lastBottom || edges.Top >= lastEdges.Top || edges.Bottom <= lastEdges.Bottom ||
+                if (ButtonPositions() != anchors || edges.Top >= lastEdges.Top || edges.Bottom <= lastEdges.Bottom ||
                     Math.Abs(GlyphY(first) - firstY) >= .01)
                     throw new Exception($"Outward frame {i}: edges {lastEdges} to {edges}, glyph {firstY:F2} to {GlyphY(first):F2}.");
-                (lastTop, lastBottom, lastEdges) = (Y(header), Y(footer), edges);
+                lastEdges = edges;
             }
             Assert((probe.Measures, probe.Arranges) == before && editor.ViewportHeight == viewport.Height,
-                $"one gapless rounded sheet expands over eight frames with identical text pixels and zero editor layout passes on {markdown.Length:N0} characters");
+                $"one rounded sheet expands over stationary button and text pixels with zero editor layout passes on {markdown.Length:N0} characters");
 
             chrome.SetEditing(false, true);
             var closing = Slide(chrome);
             Sample(chrome, closing, 0);
-            Assert(PaintedEdges() == lastEdges && Math.Abs(Y(header) - lastTop) < .01 && Math.Abs(Y(footer) - lastBottom) < .01 &&
+            Assert(PaintedEdges() == lastEdges && ButtonPositions() == anchors &&
                    !footer.IsHitTestVisible, "reversing the slide preserves both displayed edges and releases the buttons");
             Sample(chrome, closing, .5);
             var middle = PaintedEdges();
-            Assert(middle.Top > lastEdges.Top && middle.Bottom < lastEdges.Bottom && Math.Abs(GlyphY(first) - firstY) < .01,
-                "closing retracts the upper strip down and the lower strip up while the text stays still");
+            Assert(middle.Top > lastEdges.Top && middle.Bottom < lastEdges.Bottom &&
+                   ButtonPositions() == anchors && Math.Abs(GlyphY(first) - firstY) < .01,
+                "closing retracts both edges while the icons and text stay still");
             Sample(chrome, closing, .999);
             var lastFrame = PaintedEdges();
             EndSlide(chrome, closing);
             Assert(lastFrame == closedEdges && PaintedEdges() == closedEdges && Math.Abs(GlyphY(first) - firstY) < .01 &&
                    !chrome.BarsVisible, "the final animation frame and the compact window paint the same edges and glyph");
             chrome.SetEditing(true, false);
-            var openEdges = PaintedEdges();
-            Assert(closedEdges.Top - openEdges.Top == 28 && openEdges.Bottom - closedEdges.Bottom == 28,
+            Assert(PaintedEdges() == openEdges && closedEdges.Top - openEdges.Top == 28 && openEdges.Bottom - closedEdges.Bottom == 28,
                 "the painted edges of a minimum note travel exactly 28 DIPs above and below the paper");
             chrome.SetEditing(false, false);
             Assert(PaintedEdges() == closedEdges, "the full editing and compact reading silhouettes are also continuous with animations off");

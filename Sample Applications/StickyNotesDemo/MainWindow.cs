@@ -19,6 +19,8 @@ public partial class MainWindow : Window
     private readonly NoteStore store;
     private NoteSettings settings;
     private readonly List<Window2> notes=new();
+    private readonly HashSet<IntPtr> visibleNotes = new();
+    private readonly DispatcherTimer noteOrderTimer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(250) };
     private readonly DispatcherTimer saveTimer;
     private readonly DispatcherTimer fontPreviewTimer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(75) };
     private bool draggingFontSize;
@@ -39,6 +41,7 @@ public partial class MainWindow : Window
         this.settings = settings;
         saveTimer=new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(600) };
         saveTimer.Tick += (_, _) => { saveTimer.Stop(); Save(); };
+        noteOrderTimer.Tick += (_, _) => DesktopIntegration.RestoreNoteOrder(visibleNotes);
         gameMouse = new GameMouseMonitor(SetNotesMousePassthrough, MouseModeFailed);
         InitializeComponent();
         RandomNoteColor.IsChecked = settings.RandomNewNoteColor;
@@ -78,8 +81,13 @@ public partial class MainWindow : Window
         foreach (var note in openNotes) note.Open(activate: !atSignIn);
     }
 
-    private Window2[] LoadNotesToRestore() =>
-        store.Load().Select(AddNote).Where(note => note.Data.IsOpen).ToArray();
+    private Window2[] LoadNotesToRestore()
+    {
+        var saved = store.Load();
+        var retained = saved.FindAll(note => !MarkdownView.IsBlankNote(note.Markdown));
+        if (retained.Count != saved.Count && SaveNotes(retained)) saved = retained;
+        return saved.Select(AddNote).Where(note => note.Data.IsOpen).ToArray();
+    }
 
     private static System.Drawing.Icon LoadTrayArtwork()
     {
@@ -105,6 +113,21 @@ public partial class MainWindow : Window
     private Window2 AddNote(NoteData data)
     {
         var note=new Window2(data); notes.Add(note);
+        IntPtr visibleHandle = IntPtr.Zero;
+        note.IsVisibleChanged += (_, _) =>
+        {
+            if (note.IsVisible)
+            {
+                visibleHandle = new WindowInteropHelper(note).Handle;
+                visibleNotes.Add(visibleHandle);
+                noteOrderTimer.Start();
+            }
+            else
+            {
+                visibleNotes.Remove(visibleHandle);
+                if (visibleNotes.Count == 0) noteOrderTimer.Stop();
+            }
+        };
         note.SetTextScale((ScaleTransform)Resources["DocumentTextScale"]);
         note.Changed+=QueueSave;
         note.CardChanged+=RefreshVisibleList;
@@ -247,9 +270,11 @@ public partial class MainWindow : Window
         EmptyState.Visibility=rows.Length==0 ? Visibility.Visible : Visibility.Collapsed;
         EmptyTitle.Text=query.Length==0 ? "还没有便签" : "没有找到匹配的便签";
     }
-    private bool Save()
+    private bool Save() => SaveNotes(notes.Select(note => note.Data).ToList());
+
+    private bool SaveNotes(List<NoteData> records)
     {
-        try { store.Save(notes.Select(n=>n.Data).ToList()); return true; }
+        try { store.Save(records); return true; }
         catch(Exception error) when(error is IOException || error is UnauthorizedAccessException)
         { Report("便签未能保存："+error.Message); return false; }
     }
@@ -277,6 +302,7 @@ public partial class MainWindow : Window
         exiting = true;
         saveTimer.Stop();
         fontPreviewTimer.Stop();
+        noteOrderTimer.Stop();
         gameMouse.Dispose();
         foreach (var note in notes) note.PrepareForShutdown();
         if (hotkeyRegistered) DesktopIntegration.UnregisterHotKey(source.Handle, DesktopIntegration.HotkeyId);

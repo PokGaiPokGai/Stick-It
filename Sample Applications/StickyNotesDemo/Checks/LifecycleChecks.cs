@@ -17,11 +17,15 @@ internal static partial class Checks
     {
         var directory = Path.Combine(temp, "session-save-failure");
         var store = new NoteStore(directory);
-        store.Save([new NoteData { Markdown = "saved" }]);
+        var blank = new NoteData();
+        store.Save([new NoteData { Markdown = "saved" }, blank]);
+        Directory.CreateDirectory(Path.Combine(directory, "notes.json.tmp"));
         var library = new MainWindow(store);
         var notes = (Window2[])Invoke(library, "LoadNotesToRestore");
+        Assert(notes.Length == 2 && notes[1].Data.Id == blank.Id && store.Load().Count == 2 &&
+               ((TextBlock)library.FindName("StatusText")).Visibility == Visibility.Visible,
+            "startup keeps the original notes and reports the failure if it cannot save the cleanup");
         notes[0].Data.Markdown = "pending edit";
-        Directory.CreateDirectory(Path.Combine(directory, "notes.json.tmp"));
         Assert(!library.EndSession() && store.Load()[0].Markdown == "saved" && notes[0].Data.Markdown == "pending edit",
             "failed session saving returns failure and retains the pending note");
         Invoke(library, "OnNotesChanged");
@@ -33,6 +37,7 @@ internal static partial class Checks
         Assert(library.EndSession() && store.Load()[0].Markdown == "pending edit", "a later successful session save preserves the pending content");
         library.Close();
         notes[0].DisposeWindow();
+        notes[1].DisposeWindow();
 
         var originalMainWindow = Application.Current.MainWindow;
         Application.Current.MainWindow = null;

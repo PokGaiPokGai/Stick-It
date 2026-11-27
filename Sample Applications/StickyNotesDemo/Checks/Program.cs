@@ -42,6 +42,7 @@ internal static partial class Checks
                 .SetValue(InputManager.Current, offlineKeyboard);
 
             TestStore(temp); TestSettings(temp, output); TestMarkdown(); TestWindows(temp,output); TestEditorBlocks(temp, output); TestFormattingToolbar(output);
+            TestInlineCodeAppearance(output);
             TestFittedBounds(temp, output);
             TestSessionRestore(temp);
             TestMarkdownPaste(temp);
@@ -55,6 +56,7 @@ internal static partial class Checks
             TestInputActivation();
             TestNotePreviews(temp, output);
             TestNoteWindowStyles();
+            TestNoteOcclusion();
             TestGameMousePolicy();
             TestGameMouseWindows();
             TestGameMouseMonitorLifecycle();
@@ -91,16 +93,31 @@ internal static partial class Checks
     }
     static void TestSessionRestore(string temp)
     {
-        var store = new NoteStore(Path.Combine(temp, "session-restore"));
+        var directory = Path.Combine(temp, "session-restore");
+        var store = new NoteStore(directory);
         var keptOpen = new NoteData { Markdown = "保留在桌面", Left = 340, Top = 140 };
         var closedAtShutdown = new NoteData { Markdown = "关机前手动收起" };
         var alreadyClosed = new NoteData { Markdown = "此前已收起", IsOpen = false };
-        store.Save([keptOpen, closedAtShutdown, alreadyClosed]);
+        var formattedBlank = new FlowDocument(new Paragraph(new LineBreak()));
+        formattedBlank.Blocks.Add(new Paragraph(new Bold(new Run("  "))));
+        var blank = new NoteData();
+        var whitespace = new NoteData { Markdown = " \t\n\u3000", IsOpen = false };
+        var blankWithFormatting = new NoteData { Markdown = MarkdownWriter.Write(formattedBlank) };
+        var structures = new[] { "---", "- [ ] <br>", "    <br>", "\\<br\\>", "[链接]: https://example.test" }
+            .Select(markdown => new NoteData { Markdown = markdown, IsOpen = false }).ToArray();
+        var retained = new[] { keptOpen, closedAtShutdown, alreadyClosed }.Concat(structures).ToArray();
+        store.Save([..retained, blank, whitespace, blankWithFormatting]);
+        var beforeCleanup = File.ReadAllText(Path.Combine(directory, "notes.json"));
 
         var library = new MainWindow(store);
         var openNotes = (Window2[])Invoke(library, "LoadNotesToRestore");
         Assert(openNotes.Select(note => note.Data.Id).SequenceEqual([keptOpen.Id, closedAtShutdown.Id]),
-            "startup selects only the notes recorded as open");
+            "startup restores only open notes with content, including when blank notes were previously open");
+        Assert(store.Load().Select(note => (note.Id, note.Markdown, note.IsOpen))
+            .SequenceEqual(retained.Select(note => (note.Id, note.Markdown, note.IsOpen))),
+            "startup persists removal of whitespace and formatted blank notes while retaining structural Markdown");
+        Assert(File.ReadAllText(Path.Combine(directory, "notes.json.bak")) == beforeCleanup,
+            "startup cleanup uses the usual atomic save and preserves the previous data in the backup");
         openNotes[1].Close();
         Invoke(library, "EndSession");
         library.Close();
@@ -116,9 +133,17 @@ internal static partial class Checks
                restored.Left == keptOpen.Left && restored.Top == keptOpen.Top && restored.Topmost && !restored.ShowInTaskbar,
             "next session restores the open note at its saved position as a topmost window");
         var saved = store.Load();
-        Assert(saved.Count == 3 && !saved.Single(note => note.Id == closedAtShutdown.Id).IsOpen &&
+        Assert(saved.Count == retained.Length && !saved.Single(note => note.Id == closedAtShutdown.Id).IsOpen &&
                !saved.Single(note => note.Id == alreadyClosed.Id).IsOpen,
             "session ending saves pending visibility changes and retains hidden notes");
+
+        var emptyStore = new NoteStore(Path.Combine(temp, "all-blank"));
+        emptyStore.Save([blank, whitespace]);
+        var emptyLibrary = new MainWindow(emptyStore);
+        Assert(((Window2[])Invoke(emptyLibrary, "LoadNotesToRestore")).Length == 0 && emptyStore.Load().Count == 0,
+            "an all-blank store starts with an empty saved library and no restored windows");
+        emptyLibrary.PrepareForShutdown();
+        emptyLibrary.Close();
     }
     static void TestPlacement()
     {

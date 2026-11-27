@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Windows.Interop;
@@ -22,6 +23,13 @@ public static class DesktopIntegration
     [DllImport("user32.dll", SetLastError=true)] private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll", SetLastError=true)] private static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
     [DllImport("user32.dll")] private static extern IntPtr MonitorFromRect(ref Rect rect, uint flags);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(WindowEnumerator callback, IntPtr arg);
+    [DllImport("user32.dll")] private static extern IntPtr GetShellWindow();
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hwnd);
+    [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr hwnd, int attribute, out uint value, int size);
+
+    private delegate bool WindowEnumerator(IntPtr hwnd, IntPtr arg);
 
     // Window styles are 32-bit values on both x86 and x64.
     [DllImport("user32.dll", ExactSpelling=true, SetLastError=true)]
@@ -31,15 +39,15 @@ public static class DesktopIntegration
     private static extern int SetWindowLongW(IntPtr hwnd, int index, int value);
 
     internal static void ConfigureNoteWindow(IntPtr hwnd)
-        => UpdateExtendedStyle(hwnd, 0x80, 0x40000); // TOOLWINDOW, APPWINDOW
+        => UpdateExtendedStyle(hwnd, ToolWindow, 0x40000); // Remove WS_EX_APPWINDOW.
 
     internal static void SetNoteMousePassthrough(IntPtr hwnd, bool enabled)
     {
-        const int passthrough = 0x20 | 0x08000000; // TRANSPARENT (layered window) | NOACTIVATE
+        const int passthrough = 0x20 | NoActivate; // TRANSPARENT (layered window) | NOACTIVATE
         UpdateExtendedStyle(hwnd, enabled ? passthrough : 0, enabled ? 0 : passthrough);
     }
 
-    private const int ExtendedStyle = -20;
+    private const int ExtendedStyle = -20, Topmost = 0x8, ToolWindow = 0x80, NoActivate = 0x08000000;
     private static int ReadExtendedStyle(IntPtr hwnd)
     {
         var style = GetWindowLongW(hwnd, ExtendedStyle);
@@ -47,14 +55,95 @@ public static class DesktopIntegration
         return style;
     }
 
-    internal static bool IsTopmost(IntPtr hwnd) => (ReadExtendedStyle(hwnd) & 0x8) != 0; // WS_EX_TOPMOST
+    internal static bool IsTopmost(IntPtr hwnd) => (ReadExtendedStyle(hwnd) & Topmost) != 0;
 
     internal static void EnsureNoteTopmost(IntPtr hwnd)
     {
-        const uint keepBoundsAndFocus = 0x1 | 0x2 | 0x10 | 0x200; // NOSIZE | NOMOVE | NOACTIVATE | NOOWNERZORDER
-        if (!IsTopmost(hwnd) && !SetWindowPos(hwnd, new IntPtr(-1), 0, 0, 0, 0, keepBoundsAndFocus))
+        if (!IsTopmost(hwnd) && !PlaceNoteAfter(hwnd, new IntPtr(-1)))
             throw new Win32Exception();
     }
+
+    private static bool PlaceNoteAfter(IntPtr hwnd, IntPtr after)
+    {
+        const uint keepBoundsAndFocus = 0x1 | 0x2 | 0x10 | 0x200; // NOSIZE | NOMOVE | NOACTIVATE | NOOWNERZORDER
+        return SetWindowPos(hwnd, after, 0, 0, 0, 0, keepBoundsAndFocus);
+    }
+
+    internal readonly record struct StackedWindow(IntPtr Handle, Rect Bounds, bool IsNote, bool Topmost);
+
+    internal static void RestoreNoteOrder(IReadOnlySet<IntPtr> openNotes)
+    {
+        if (openNotes.Count == 0) return;
+        var order = new List<StackedWindow>();
+        var shell = GetShellWindow();
+        int remaining = openNotes.Count;
+        EnumWindows((hwnd, _) =>
+        {
+            var note = openNotes.Contains(hwnd);
+            if (hwnd != shell && IsWindowVisible(hwnd) && !IsIconic(hwnd))
+            {
+                var style = GetWindowLongW(hwnd, ExtendedStyle);
+                var topmost = (style & Topmost) != 0;
+                if (note || topmost || (style & (ToolWindow | NoActivate)) == 0)
+                {
+                    DwmGetWindowAttribute(hwnd, 14, out var cloaked, sizeof(uint)); // DWMWA_CLOAKED
+                    if (cloaked == 0 && GetWindowRect(hwnd, out var bounds) &&
+                        bounds.Right > bounds.Left && bounds.Bottom > bounds.Top)
+                        order.Add(new StackedWindow(hwnd, bounds, note, topmost));
+                }
+            }
+            if (note) remaining--;
+            return remaining > 0;
+        }, IntPtr.Zero);
+        RestoreOccludedNotes(order);
+    }
+
+    internal static void RestoreOccludedNotes(IReadOnlyList<StackedWindow> order)
+    {
+        var (cover, lastNote, after) = FindNoteOcclusion(order);
+        if (lastNote < 0) return;
+        // The preceding window may have closed or lost its topmost status since enumeration.
+        if (after != new IntPtr(-1) && (GetWindowLongW(after, ExtendedStyle) & Topmost) == 0) return;
+        for (int index = cover + 1; index <= lastNote; index++)
+        {
+            var window = order[index];
+            if (!window.IsNote) continue;
+            if (!PlaceNoteAfter(window.Handle, after)) return;
+            after = window.Handle;
+        }
+    }
+
+    internal static (int Cover, int LastNote, IntPtr After) FindNoteOcclusion(IReadOnlyList<StackedWindow> order)
+    {
+        int cover = order.Count;
+        int lastNote = -1;
+        for (int noteIndex = order.Count - 1; noteIndex > 0; noteIndex--)
+        {
+            var note = order[noteIndex];
+            if (!note.IsNote) continue;
+            for (int index = 0; index < noteIndex && index < cover; index++)
+            {
+                var window = order[index];
+                if (window.IsNote || window.Topmost || !Overlaps(window.Bounds, note.Bounds)) continue;
+                cover = index;
+                if (lastNote < 0) lastNote = noteIndex;
+                break;
+            }
+        }
+
+        // Keep the notes in their existing order, behind any topmost windows already above the cover.
+        var after = new IntPtr(-1); // HWND_TOPMOST
+        for (int index = cover - 1; lastNote >= 0 && index >= 0; index--)
+        {
+            if (!order[index].Topmost) continue;
+            after = order[index].Handle;
+            break;
+        }
+        return (cover, lastNote, after);
+    }
+
+    private static bool Overlaps(Rect a, Rect b) =>
+        a.Left < b.Right && a.Right > b.Left && a.Top < b.Bottom && a.Bottom > b.Top;
 
     private static void UpdateExtendedStyle(IntPtr hwnd, int add, int remove)
     {
