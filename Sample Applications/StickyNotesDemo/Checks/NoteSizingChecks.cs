@@ -27,6 +27,8 @@ internal static partial class Checks
     private static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")]
     private static extern IntPtr WindowFromPoint(DesktopIntegration.Point point);
+    [DllImport("user32.dll", EntryPoint = "SendMessageW")]
+    private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool GetUserObjectInformationW(IntPtr handle, int index, out int value, int size, out int needed);
 
@@ -70,13 +72,13 @@ internal static partial class Checks
 
     private static void TestFittedBounds(string temp, string output)
     {
-        foreach (var scale in new[] { 1.0, 1.1, 1.25, 1.5, 2.0 })
+        foreach (var scale in new[] { 1.0, 1.1, 1.25, 1.5, 1.75, 2.0 })
         {
             var work = new DesktopIntegration.Rect { Left = -1920, Top = -1080, Right = 0, Bottom = -40 };
             var bounds = new DesktopIntegration.Rect { Left = -900, Top = -120, Right = -500, Bottom = -45 };
             var display = new DesktopIntegration.NoteDisplay(bounds, work, scale);
-            var shortNote = display.FitWindow(32.62, bounds.Top);
-            var longNote = display.FitWindow(100000, bounds.Top);
+            var shortNote = display.FitWindow(display.WindowHeight(32.62), bounds.Top);
+            var longNote = display.FitWindow(display.WindowHeight(100000), bounds.Top);
             var minimum = (int)Math.Ceiling(160 * scale);
             var bar = (int)Math.Round(28 * scale);
             var minimumWithBars = minimum + 2 * bar;
@@ -84,9 +86,16 @@ internal static partial class Checks
                    shortNote.Bottom - shortNote.Top == minimumWithBars &&
                    longNote.Top == work.Top && longNote.Bottom == work.Bottom && longNote.Left == bounds.Left && longNote.Right == bounds.Right,
                 $"a short note fits its 160-DIP body plus both full bars and a long note fits the work area at {scale:P0}");
+            var limited = display with { HeightLimitPercent = 25 };
+            Assert(limited.WindowHeight(100000) == Math.Max(minimumWithBars, (work.Bottom - work.Top) / 4) &&
+                   limited.WindowHeight(limited.AvailablePaperHeight) == limited.MaximumWindowHeight,
+                $"the height limit includes the toolbars and reserves the minimum body at {scale:P0}");
+            var dragged = minimumWithBars + 1;
+            Assert(display.WindowHeight(0, display.PaperHeight(dragged)) == dragged,
+                $"a saved manual height fits back to the exact dragged pixel at {scale:P0}");
             foreach (var text in new[] { minimum - 1, minimum, minimum + 1 })
             {
-                var window = display.FitWindow((text - .25) / scale, -800);
+                var window = display.FitWindow(display.WindowHeight((text - .25) / scale), -800);
                 Assert(window.Bottom - window.Top == Math.Max(minimum, text) + 2 * bar && window.Top + bar == -800,
                     $"the paper starts growing above its own minimum at {scale:P0} with {text}px of content");
             }
@@ -109,7 +118,8 @@ internal static partial class Checks
             var store = new NoteStore(Path.Combine(temp, "fitted-notes"));
             store.Save([data]);
             var restored = store.Load().Single();
-            Assert(restored.Id == data.Id && restored.Height == data.Height && restored.Markdown == data.Markdown,
+            Assert(restored.Id == data.Id && restored.Height == data.Height && restored.Markdown == data.Markdown &&
+                   restored.ManualMinimumHeight == null && restored.CompactHeight == null,
                 "previously saved heights below 160 still load with their original text and identity");
             data.Height = 0;
             store.Save([data]);
@@ -197,7 +207,8 @@ internal static partial class Checks
     private static void TestFittedWindow(string desktopName)
     {
         var settingsDirectory = Directory.CreateTempSubdirectory("StickIt-Fit-");
-        var library = new MainWindow(new NoteStore(settingsDirectory.FullName));
+        var store = new NoteStore(settingsDirectory.FullName);
+        var library = new MainWindow(store);
         var font = (Slider)library.FindName("FontSizeSlider");
         var data = new NoteData { Width = 200, Height = 33, Left = 120, Top = 120, Markdown = "一行待办" };
         var note = (Window2)Invoke(library, "AddNote", data);
@@ -441,6 +452,8 @@ internal static partial class Checks
                     $"a new empty editing note centers its body and both external bars on the requested point (height={b.Bottom - b.Top}px)");
             }
             finally { fresh.DisposeWindow(); }
+
+            TestAdjustableHeight(library, store, Settle);
         }
         finally
         {
@@ -449,5 +462,142 @@ internal static partial class Checks
             library.Close();
             settingsDirectory.Delete(true);
         }
+    }
+
+    private static void TestAdjustableHeight(MainWindow library, NoteStore store, Action settle)
+    {
+        var data = new NoteData { Markdown = "已有文字", Left = 190, Top = 100 };
+        var note = (Window2)Invoke(library, "AddNote", data);
+        try
+        {
+            note.Open(activate:false);
+            settle();
+            var handle = new WindowInteropHelper(note).Handle;
+            DesktopIntegration.NoteDisplay Display() => DesktopIntegration.GetNoteDisplay(handle);
+            int Height() => Display().Bounds.Bottom - Display().Bounds.Top;
+            var display = Display();
+            int Hit(int x, int y) => SendMessage(handle, 0x0084, IntPtr.Zero,
+                new IntPtr(((long)(ushort)y << 16) | (ushort)x)).ToInt32();
+            void Resize(int edge, int height)
+            {
+                var bounds = Display().Bounds;
+                if (edge == 3) bounds.Top = bounds.Bottom - height;
+                else bounds.Bottom = bounds.Top + height;
+                var proposed = Marshal.AllocHGlobal(Marshal.SizeOf<DesktopIntegration.Rect>());
+                try
+                {
+                    Marshal.StructureToPtr(bounds, proposed, false);
+                    SendMessage(handle, 0x0214, new IntPtr(edge), proposed);
+                    DesktopIntegration.SetNoteBounds(handle, Marshal.PtrToStructure<DesktopIntegration.Rect>(proposed));
+                    SendMessage(handle, 0x0232, IntPtr.Zero, IntPtr.Zero);
+                }
+                finally { Marshal.FreeHGlobal(proposed); }
+                settle();
+            }
+
+            var center = (display.Bounds.Left + display.Bounds.Right) / 2;
+            var inset = (int)Math.Ceiling(2 * display.Scale);
+            Assert(Hit(center, display.Bounds.Top + display.BarPixels + inset) == 12 &&
+                   Hit(center, display.Bounds.Bottom - display.BarPixels - inset) == 15 &&
+                   Hit(display.Bounds.Left + inset, (display.Bounds.Top + display.Bounds.Bottom) / 2) == 10 &&
+                   Hit(center, display.Bounds.Top + inset) == -1,
+                "the visible reading edges resize and the clear toolbar strip remains click-through");
+            var taller = display.WindowHeight(240);
+            Resize(6, taller);
+            Assert(Height() == taller && Display().Bounds.Top == display.Bounds.Top && data.ManualMinimumHeight == display.PaperHeight(taller),
+                "dragging the bottom edge reserves blank space and keeps the top fixed");
+            var bottom = Display().Bounds.Bottom;
+            var reserved = display.WindowHeight(210);
+            Resize(3, reserved);
+            Assert(Height() == reserved && Display().Bounds.Bottom == bottom && data.ManualMinimumHeight == display.PaperHeight(reserved),
+                "dragging the top edge shortens the reserved height and keeps the bottom fixed");
+
+            var editor = Find<RichTextBox>(note);
+            var scroller = Find<ScrollViewer>(editor);
+            var thumb = (ScrollBar)scroller.Template.FindName("PART_VerticalScrollBar", scroller);
+            var chrome = (NoteChrome)note.Content;
+            var limited = display with { HeightLimitPercent = 25 };
+            var row = (Paragraph)editor.Document.Blocks.FirstBlock;
+            var lineHeight = row.ContentStart.GetCharacterRect(LogicalDirection.Forward).Height;
+            int lines = (int)Math.Ceiling((Math.Max(limited.AvailablePaperHeight, display.PaperHeight(reserved)) + 35) / lineHeight);
+            var added = new Span();
+            for (int i = 0; i < lines; i++) { added.Inlines.Add(new LineBreak()); added.Inlines.Add(new Run("追加一行")); }
+            row.Inlines.Add(added);
+            settle();
+            var fitsAll = Height();
+            Invoke(note, "BeginEditing");
+            settle();
+            Assert(fitsAll > reserved && Height() == fitsAll && scroller.ScrollableHeight < .02 && thumb.Opacity == 0 &&
+                   Hit(center, Display().Bounds.Top + inset) == 12 && Hit(center, Display().Bounds.Bottom - inset) == 15,
+                "typing grows beyond the reserved height, and editing shows every line with both edges resizable");
+            var slider = (Slider)library.FindName("HeightLimitSlider");
+            slider.Value = 25;
+            settle();
+            Assert(Height() == limited.MaximumWindowHeight && scroller.ScrollableHeight > 0 && thumb.Opacity == 1 &&
+                   store.LoadSettings().NoteHeightLimitPercent == 25 && data.ManualMinimumHeight == display.PaperHeight(reserved),
+                "the saved slider cap includes both editing bars and shows a scrollbar only for overflow");
+            Invoke(note, "FinishEditing");
+            settle();
+            Assert(Height() == limited.MaximumWindowHeight && Math.Abs(chrome.SurfaceBounds.Height - limited.AvailablePaperHeight) < .01 &&
+                   scroller.ScrollableHeight > 0 && thumb.Opacity == 0,
+                "reading uses the same capped viewport and keeps the scrollbar hidden");
+
+            slider.Value = 100;
+            settle();
+            Resize(6, 1);
+            var minimum = Height();
+            Assert(minimum < display.WindowHeight(0) && editor.ViewportHeight >= 2 * lineHeight - .02 &&
+                   data.CompactHeight == display.PaperHeight(minimum) && data.ManualMinimumHeight == null &&
+                   editor.IsReadOnly && scroller.ScrollableHeight > 0 && thumb.Opacity == 0,
+                $"a reading note can shrink to two lines and keeps the rest scrollable (viewport={editor.ViewportHeight:F2}, line={lineHeight:F2})");
+            Invoke(note, "BeginEditing");
+            settle();
+            Assert(Height() == fitsAll && scroller.ScrollableHeight < .02 && chrome.BarsVisible,
+                "entering the editor from compact reading expands to fit the existing text");
+
+            slider.Value = 25;
+            settle();
+            var document = editor.Document;
+            editor.CaretPosition = row.ContentEnd.GetInsertionPosition(LogicalDirection.Backward);
+            var caret = editor.CaretPosition;
+            var compact = display.WindowHeight(4 * lineHeight + 14, minimumPaperHeight: 0);
+            Resize(6, compact);
+            var caretRect = editor.CaretPosition.GetCharacterRect(editor.CaretPosition.LogicalDirection);
+            Assert(Height() == compact && data.CompactHeight == display.PaperHeight(compact) && ReferenceEquals(editor.Document, document) &&
+                   editor.CaretPosition.CompareTo(caret) == 0 && !editor.IsReadOnly && chrome.BarsVisible &&
+                   caretRect.Bottom <= editor.ViewportHeight + .02 && caretRect.Top >= -.02 && thumb.Opacity == 0,
+                $"shrinking an overflowing editor preserves its caret and toolbar below the scrollbar threshold (caret={caretRect}, viewport={editor.ViewportHeight:F2})");
+
+            var appended = editor.CaretPosition.InsertLineBreak();
+            appended.InsertTextInRun("继续写");
+            editor.CaretPosition = row.ContentEnd.GetInsertionPosition(LogicalDirection.Backward);
+            settle();
+            Assert(Math.Abs(Height() - compact - lineHeight * display.Scale) <= 1.01 && !editor.IsReadOnly &&
+                   data.Markdown.EndsWith("继续写", StringComparison.Ordinal) && thumb.Opacity == 0,
+                $"writing another line grows by that line only (growth={Height() - compact}px, line={lineHeight * display.Scale:F2}px)");
+
+            Invoke(note, "FinishEditing");
+            settle();
+            Assert(Height() == compact && editor.IsReadOnly, "leaving the editor returns to the height chosen during editing");
+            Invoke(library, "Save");
+            var saved = store.Load().Single(item => item.Id == data.Id);
+            note.Close();
+            note.Open(activate:false);
+            Assert(Height() == compact && saved.CompactHeight == data.CompactHeight && saved.Height == data.CompactHeight,
+                "the reading height survives storage and reopening independently of the edited height");
+            slider.Value = 100;
+            Invoke(note, "BeginEditing");
+            settle();
+            Assert(Height() > fitsAll && scroller.ScrollableHeight < .02 && thumb.Opacity == 0,
+                "a new editing session expands to show all the text including the added line");
+            Invoke(note, "FinishEditing");
+            settle();
+            var reset = chrome.ContextMenu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "恢复自动高度"));
+            reset.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            settle();
+            Assert(Height() > fitsAll && data.CompactHeight == null && scroller.ScrollableHeight < .02,
+                "the context menu clears the compact height and fits the text again");
+        }
+        finally { note.DisposeWindow(); }
     }
 }

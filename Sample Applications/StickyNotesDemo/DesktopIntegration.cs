@@ -210,9 +210,9 @@ public static class DesktopIntegration
         if (!GetMonitorInfo(monitor, ref info)) throw new Win32Exception();
         Marshal.ThrowExceptionForHR(GetDpiForMonitor(monitor, 0, out var dpiX, out var dpiY));
         var width = Math.Min((int)Math.Round(Math.Max(window.Width, window.MinWidth) * dpiX / 96), info.Work.Right - info.Work.Left);
-        var display = new NoteDisplay(default, info.Work, dpiY / 96.0);
+        var display = new NoteDisplay(default, info.Work, dpiY / 96.0, window.HeightLimitPercent);
         var paperHeight = window.MeasurePaperHeight(width * 96.0 / dpiX, display.AvailablePaperHeight);
-        var bounds = CenteredBounds(point, info.Work, width, display.WindowHeight(paperHeight));
+        var bounds = CenteredBounds(point, info.Work, width, window.HeightForContent(display, paperHeight));
         var hwnd = new WindowInteropHelper(window).EnsureHandle();
         if (!SetWindowPos(hwnd, new IntPtr(-1), bounds.Left, bounds.Top, bounds.Right-bounds.Left, bounds.Bottom-bounds.Top, 0x10))
             throw new Win32Exception();
@@ -236,31 +236,41 @@ public static class DesktopIntegration
         return new System.Windows.Point((x - bounds.Left) / scale, (y - bounds.Top) / scale);
     }
 
-    internal readonly record struct NoteDisplay(Rect Bounds, Rect Work, double Scale)
+    internal readonly record struct NoteDisplay(Rect Bounds, Rect Work, double Scale, int HeightLimitPercent = NoteSettings.MaxNoteHeightPercent)
     {
         private const double MinimumPaperHeight = 160;
+        private int WorkHeight => Work.Bottom - Work.Top;
+        private int MinimumWindowHeight => Math.Min(WorkHeight, (int)Math.Ceiling(MinimumPaperHeight * Scale) + 2 * BarPixels);
         internal double Width => (Bounds.Right - Bounds.Left) / Scale;
-        internal int BarPixels => Math.Min((int)Math.Round(NoteChrome.BarHeight * Scale), (Work.Bottom - Work.Top - 1) / 2);
-        internal double AvailablePaperHeight => (Work.Bottom - Work.Top - 2 * BarPixels) / Scale;
+        internal int BarPixels => Math.Min((int)Math.Round(NoteChrome.BarHeight * Scale), (WorkHeight - 1) / 2);
+        internal int MaximumWindowHeight => Math.Max(MinimumWindowHeight, WorkHeight * HeightLimitPercent / 100);
+        internal double AvailablePaperHeight => PaperHeight(MaximumWindowHeight);
+        internal double PaperHeight(int windowHeight) => (windowHeight - 2 * BarPixels) / Scale;
 
-        internal int WindowHeight(double paperHeight) => (int)Math.Min(Work.Bottom - Work.Top,
-            Math.Ceiling(Math.Max(MinimumPaperHeight, paperHeight) * Scale) + 2 * BarPixels);
-
-        internal Rect FitWindow(double desiredHeight, int preferredTop)
+        internal int WindowHeight(double contentHeight, double? manualMinimumHeight = null, double minimumPaperHeight = MinimumPaperHeight)
         {
-            var height = WindowHeight(desiredHeight);
+            // Round a saved drag height back to its pixel. Round content up to keep the last line visible.
+            var contentPixels = Math.Ceiling(contentHeight * Scale);
+            var manualPixels = Math.Round(manualMinimumHeight.GetValueOrDefault() * Scale);
+            var maximum = MaximumWindowHeight;
+            var minimum = Math.Min(maximum, Math.Ceiling(minimumPaperHeight * Scale) + 2 * BarPixels);
+            return (int)Math.Clamp(Math.Max(contentPixels, manualPixels) + 2 * BarPixels, minimum, maximum);
+        }
+
+        internal Rect FitWindow(int height, int preferredTop)
+        {
             var bar = BarPixels;
             var top = Math.Clamp(preferredTop, Work.Top + bar, Work.Bottom - height + bar) - bar;
             return new Rect { Left = Bounds.Left, Right = Bounds.Right, Top = top, Bottom = top + height };
         }
     }
 
-    internal static NoteDisplay GetNoteDisplay(IntPtr handle)
+    internal static NoteDisplay GetNoteDisplay(IntPtr handle, int heightLimitPercent = NoteSettings.MaxNoteHeightPercent)
     {
         if (!GetWindowRect(handle, out var bounds)) throw new Win32Exception();
         var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
         if (!GetMonitorInfo(MonitorFromRect(ref bounds, 2), ref info)) throw new Win32Exception();
-        return new NoteDisplay(bounds, info.Work, GetDpiForWindow(handle) / 96.0);
+        return new NoteDisplay(bounds, info.Work, GetDpiForWindow(handle) / 96.0, heightLimitPercent);
     }
 
     internal static void SetNoteBounds(IntPtr handle, Rect bounds)

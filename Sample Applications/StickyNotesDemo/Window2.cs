@@ -1,6 +1,7 @@
 using System;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -19,6 +20,7 @@ namespace StickyNotesDemo;
 public sealed class Window2 : Window
 {
     private const double FormatButtonWidth = 32;
+    private const double ResizeBorder = 5;
     private static readonly ResourceDictionary FormattingToolbarStyles = new()
     {
         Source = new Uri("pack://application:,,,/Stick It;component/Assets/FormattingToolbar.xaml")
@@ -39,11 +41,14 @@ public sealed class Window2 : Window
     private DispatcherOperation pinRepair;
     private bool fittingHeight;
     private bool draggingNote;
+    private int? heightBeforeVerticalResize;
+    private double? contentHeightAtCompactResize;
     private bool disposing;
     private bool editing;
     private bool resumeEditingOnActivation;
     private int readingWheelDelta;
     internal bool MousePassthrough { get; private set; }
+    internal int HeightLimitPercent { get; private set; } = NoteSettings.MaxNoteHeightPercent;
 
     public Window2(NoteData data)
     {
@@ -54,7 +59,7 @@ public sealed class Window2 : Window
         MinWidth=200; Topmost=true; ShowInTaskbar=false;
         WindowStyle=WindowStyle.None; ResizeMode=ResizeMode.CanResize;
         Background=Brushes.Transparent; AllowsTransparency=true;
-        WindowChrome.SetWindowChrome(this, new WindowChrome { CaptionHeight=0, ResizeBorderThickness=new Thickness(5,0,5,0), GlassFrameThickness=new Thickness(0), CornerRadius=new CornerRadius(NoteChrome.Corner) });
+        WindowChrome.SetWindowChrome(this, new WindowChrome { CaptionHeight=0, ResizeBorderThickness=new Thickness(ResizeBorder,0,ResizeBorder,0), GlassFrameThickness=new Thickness(0), CornerRadius=new CornerRadius(NoteChrome.Corner) });
         paper=new Border { Background=Brushes.Transparent, Padding=new Thickness(17,7,7,7) };
         paper.MouseLeftButtonDown += (_, e) => {
             if (e.ButtonState==MouseButtonState.Pressed && e.OriginalSource==paper) DragMove();
@@ -77,6 +82,18 @@ public sealed class Window2 : Window
         }
         context.Items.Add(new MenuItem { Header=palette, StaysOpenOnClick=true });
         context.Items.Add(new Separator());
+        var resetHeight = new MenuItem { Header = "恢复自动高度" };
+        context.Opened += (_, _) => resetHeight.Visibility = Data.ManualMinimumHeight.HasValue || Data.CompactHeight.HasValue
+            ? Visibility.Visible : Visibility.Collapsed;
+        resetHeight.Click += (_, _) =>
+        {
+            Data.ManualMinimumHeight = null;
+            Data.CompactHeight = null;
+            contentHeightAtCompactResize = null;
+            QueueHeightFit();
+            Changed?.Invoke();
+        };
+        context.Items.Add(resetHeight);
         var delete=new MenuItem { Header="删除便签" }; delete.Click += (_, _) => DeleteRequested?.Invoke(); context.Items.Add(delete);
         editor = new NoteEditor(data.Markdown) { ContextMenu = context };
         body.Children.Add(editor);
@@ -178,12 +195,38 @@ public sealed class Window2 : Window
             });
         }
         if (message == 0x0216) draggingNote = true; // WM_MOVING: allow crossing a monitor edge.
-        if (message == 0x0232) draggingNote = false; // WM_EXITSIZEMOVE.
-        if (message is 0x0232 or 0x007E or 0x001A) QueueHeightFit(); // Move/resize finished, display or work area changed.
-        if (message == 0x0084 && !chrome.ContainsSurface(DesktopIntegration.PointInWindow(hwnd, lParam))) // WM_NCHITTEST
+        if (message == 0x0214 && wParam.ToInt32() >= 3) // WM_SIZING, WMSZ_TOP through WMSZ_BOTTOMRIGHT.
         {
+            LimitVerticalResize(hwnd, wParam.ToInt32() < 6, lParam);
             handled = true;
-            return new IntPtr(-1); // HTTRANSPARENT, including the two clear strips in reading mode.
+            return new IntPtr(1);
+        }
+        if (message == 0x0232) // WM_EXITSIZEMOVE.
+        {
+            draggingNote = false;
+            SaveVerticalResize(hwnd);
+        }
+        if (message is 0x0232 or 0x007E or 0x001A) QueueHeightFit(); // Move/resize finished, display or work area changed.
+        if (message == 0x0084) // WM_NCHITTEST.
+        {
+            var point = DesktopIntegration.PointInWindow(hwnd, lParam);
+            if (MousePassthrough || !chrome.ContainsSurface(point))
+            {
+                handled = true;
+                return new IntPtr(-1); // HTTRANSPARENT.
+            }
+
+            // In reading mode the visible edges sit inside the native window.
+            var surface = chrome.SurfaceBounds;
+            var edge = point.Y < surface.Top + ResizeBorder ? 12 : point.Y >= surface.Bottom - ResizeBorder ? 15 : 0;
+            if (edge != 0 && WindowState == WindowState.Normal)
+            {
+                // HTTOP/HTBOTTOM are immediately followed by their left and right corners.
+                if (point.X < ResizeBorder) edge += 1;
+                else if (point.X >= surface.Right - ResizeBorder) edge += 2;
+                handled = true;
+                return new IntPtr(edge);
+            }
         }
         // Scroll a hovered reading note without activating its window or
         // moving keyboard focus into the editor.
@@ -193,6 +236,47 @@ public sealed class Window2 : Window
             handled = true;
         }
         return IntPtr.Zero;
+    }
+
+    private void LimitVerticalResize(IntPtr hwnd, bool fromTop, IntPtr proposedBounds)
+    {
+        var display = DesktopIntegration.GetNoteDisplay(hwnd, HeightLimitPercent);
+        heightBeforeVerticalResize ??= display.Bounds.Bottom - display.Bounds.Top;
+        var bounds = Marshal.PtrToStructure<DesktopIntegration.Rect>(proposedBounds);
+        var minimum = display.WindowHeight(0, minimumPaperHeight: MinimumDraggedPaperHeight);
+        var room = fromTop ? bounds.Bottom - display.Work.Top : display.Work.Bottom - bounds.Top;
+        var maximum = Math.Max(minimum, Math.Min(display.MaximumWindowHeight, room));
+        var height = Math.Clamp(bounds.Bottom - bounds.Top, minimum, maximum);
+        if (fromTop) bounds.Top = bounds.Bottom - height;
+        else bounds.Bottom = bounds.Top + height;
+        Marshal.StructureToPtr(bounds, proposedBounds, false);
+        editor.SetValue(NoteEditor.HideOverflowScrollbarProperty, height < display.MaximumWindowHeight);
+    }
+
+    private void SaveVerticalResize(IntPtr hwnd)
+    {
+        if (heightBeforeVerticalResize is not int startHeight) return;
+        // A corner drag may also have rewrapped the document.
+        UpdateLayout();
+        heightBeforeVerticalResize = null;
+        var display = DesktopIntegration.GetNoteDisplay(hwnd, HeightLimitPercent);
+        var height = display.Bounds.Bottom - display.Bounds.Top;
+        if (height == startHeight) return;
+        var contentHeight = ContentPaperHeight;
+        var paperHeight = display.PaperHeight(height);
+        var compact = height < display.WindowHeight(contentHeight);
+        Data.CompactHeight = compact ? paperHeight : null;
+        Data.ManualMinimumHeight = compact ? null : paperHeight;
+        contentHeightAtCompactResize = editing && compact ? contentHeight : null;
+        Data.Top = Top + display.BarPixels / display.Scale;
+        if (editing && compact)
+        {
+            var caret = editor.CaretPosition.GetCharacterRect(editor.CaretPosition.LogicalDirection);
+            if (caret.Top < 0) editor.ScrollToVerticalOffset(editor.VerticalOffset + caret.Top);
+            else if (caret.Bottom > editor.ViewportHeight)
+                editor.ScrollToVerticalOffset(editor.VerticalOffset + caret.Bottom - editor.ViewportHeight);
+        }
+        Changed?.Invoke();
     }
 
     protected override void OnPreviewMouseWheel(MouseWheelEventArgs e)
@@ -350,7 +434,7 @@ public sealed class Window2 : Window
     }
     internal double MeasurePaperHeight(double width, double availableHeight)
     {
-        // Bound the first layout as well: a long note only needs one screen.
+        // Bound the first layout as well so opening a long note is cheap.
         paper.Measure(new Size(width, availableHeight));
         return paper.DesiredSize.Height;
     }
@@ -361,7 +445,35 @@ public sealed class Window2 : Window
         QueueHeightFit();
     }
 
-    private bool CanFit => IsVisible && !disposing && !draggingNote && WindowState == WindowState.Normal;
+    internal void SetHeightLimit(int percent)
+    {
+        HeightLimitPercent = percent;
+        QueueHeightFit();
+    }
+
+    private bool CanFit => IsVisible && !disposing && !draggingNote && heightBeforeVerticalResize == null && WindowState == WindowState.Normal;
+
+    private double VerticalPadding => paper.Padding.Top + paper.Padding.Bottom;
+    private double TextScale => body.LayoutTransform.Value.M22;
+    // The editor reports its text extent before the body's layout transform.
+    private double ContentPaperHeight => editor.ExtentHeight * TextScale + VerticalPadding;
+    private double MinimumDraggedPaperHeight =>
+        2 * editor.Document.FontFamily.LineSpacing * editor.Document.FontSize * TextScale + VerticalPadding;
+
+    internal int HeightForContent(DesktopIntegration.NoteDisplay display, double contentHeight)
+    {
+        if (Data.CompactHeight is double compactHeight)
+        {
+            if (!editing) return display.WindowHeight(0, compactHeight, MinimumDraggedPaperHeight);
+            if (contentHeightAtCompactResize is double originalContentHeight)
+            {
+                // Only the additional lines grow the viewport after a manual shrink.
+                var growth = Math.Max(0, contentHeight - originalContentHeight);
+                return display.WindowHeight(growth > 0 ? compactHeight + growth : 0, compactHeight, MinimumDraggedPaperHeight);
+            }
+        }
+        return display.WindowHeight(contentHeight, Data.ManualMinimumHeight);
+    }
 
     private void QueueHeightFit()
     {
@@ -381,17 +493,18 @@ public sealed class Window2 : Window
         try
         {
             var handle = new WindowInteropHelper(this).EnsureHandle();
-            var display = DesktopIntegration.GetNoteDisplay(handle);
+            var display = DesktopIntegration.GetNoteDisplay(handle, HeightLimitPercent);
             chrome.SetSlotHeight(display.BarPixels / display.Scale);
-            // The editor reports its text extent before the body's layout transform.
-            var desired = opening ? MeasurePaperHeight(display.Width, display.AvailablePaperHeight)
-                : editor.ExtentHeight * body.LayoutTransform.Value.M22 + paper.Padding.Top + paper.Padding.Bottom;
+            var contentHeight = opening ? MeasurePaperHeight(display.Width, display.AvailablePaperHeight) : ContentPaperHeight;
             var preferredTop = display.Bounds.Top + (int)Math.Round((Data.Top - Top) * display.Scale);
-            var fitted = display.FitWindow(desired, preferredTop);
+            var height = HeightForContent(display, contentHeight);
+            var fitted = display.FitWindow(height, preferredTop);
             if (opening) fitted = DesktopIntegration.VisibleBounds(fitted, display.Work);
-            editor.SetValue(NoteEditor.FitsWorkAreaProperty, desired < display.AvailablePaperHeight);
+            editor.SetValue(NoteEditor.HideOverflowScrollbarProperty,
+                height < display.MaximumWindowHeight || contentHeight < display.AvailablePaperHeight);
             if (!fitted.Equals(display.Bounds)) DesktopIntegration.SetNoteBounds(handle, fitted);
-            var readingHeight = (fitted.Bottom - fitted.Top - 2 * display.BarPixels) / display.Scale;
+            var readingHeight = display.PaperHeight(Data.CompactHeight is double compactHeight
+                ? display.WindowHeight(0, compactHeight, MinimumDraggedPaperHeight) : height);
             if (Data.Height != readingHeight) { Data.Height = readingHeight; Changed?.Invoke(); }
         }
         finally { fittingHeight = false; }
@@ -424,11 +537,13 @@ public sealed class Window2 : Window
         resumeEditingOnActivation=false;
         if (editing == value && animate) return;
         editing = value;
+        contentHeightAtCompactResize = null;
         editor.IsReadOnly = !value;
         if (value) editor.ClearValue(ContextMenuProperty);
         else editor.ContextMenu = chrome.ContextMenu;
         chrome.SetEditing(value, animate && IsVisible && SystemParameters.ClientAreaAnimation);
         UpdatePlaceholder();
+        if (Data.CompactHeight.HasValue) QueueHeightFit();
         if (value) QueueFormattingRefresh();
     }
 

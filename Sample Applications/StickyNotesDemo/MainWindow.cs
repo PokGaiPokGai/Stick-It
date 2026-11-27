@@ -24,6 +24,7 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer saveTimer;
     private readonly DispatcherTimer fontPreviewTimer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(75) };
     private bool draggingFontSize;
+    private bool draggingHeightLimit;
     private readonly GameMouseMonitor gameMouse;
     private System.Windows.Forms.NotifyIcon tray;
     private System.Windows.Forms.ContextMenuStrip trayMenu;
@@ -50,6 +51,11 @@ public partial class MainWindow : Window
         FontSizeSlider.TickFrequency = FontSizeSlider.SmallChange = NoteSettings.FontSizeStep;
         FontSizeSlider.Value = settings.FontSizePercent;
         FontSizeSlider.ValueChanged += FontSizeChanged;
+        HeightLimitSlider.Minimum = NoteSettings.MinNoteHeightPercent;
+        HeightLimitSlider.Maximum = NoteSettings.MaxNoteHeightPercent;
+        HeightLimitSlider.TickFrequency = HeightLimitSlider.SmallChange = NoteSettings.NoteHeightStep;
+        HeightLimitSlider.Value = settings.NoteHeightLimitPercent;
+        HeightLimitSlider.ValueChanged += HeightLimitChanged;
         fontPreviewTimer.Tick += (_, _) =>
         {
             fontPreviewTimer.Stop();
@@ -129,6 +135,7 @@ public partial class MainWindow : Window
             }
         };
         note.SetTextScale((ScaleTransform)Resources["DocumentTextScale"]);
+        note.SetHeightLimit(settings.NoteHeightLimitPercent);
         note.Changed+=QueueSave;
         note.CardChanged+=RefreshVisibleList;
         note.DeleteRequested+=()=>DeleteNote(note);
@@ -203,6 +210,34 @@ public partial class MainWindow : Window
         transform.Freeze();
         Resources["DocumentTextScale"] = transform;
         foreach (var note in notes) note.SetTextScale(transform);
+    }
+
+    private void HeightLimitChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        var percent = NoteSettings.NoteHeightStep * Math.Round(e.NewValue / NoteSettings.NoteHeightStep, MidpointRounding.AwayFromZero);
+        if (percent != e.NewValue) { HeightLimitSlider.Value = percent; return; }
+        if (!draggingHeightLimit) SaveHeightLimit();
+    }
+
+    private void HeightLimitDragStarted(object sender, DragStartedEventArgs e) => draggingHeightLimit = true;
+
+    private void HeightLimitDragCompleted(object sender, DragCompletedEventArgs e)
+    {
+        draggingHeightLimit = false;
+        if (e.Canceled) HeightLimitSlider.Value = settings.NoteHeightLimitPercent;
+        else SaveHeightLimit();
+    }
+
+    private void SaveHeightLimit()
+    {
+        var percent = (int)HeightLimitSlider.Value;
+        if (percent == settings.NoteHeightLimitPercent) return;
+        if (!TrySaveSettings(settings with { NoteHeightLimitPercent = percent }))
+        {
+            HeightLimitSlider.Value = settings.NoteHeightLimitPercent;
+            return;
+        }
+        foreach (var note in notes) note.SetHeightLimit(percent);
     }
 
     private bool TrySaveSettings(NoteSettings updated)

@@ -33,8 +33,9 @@ internal static partial class Checks
         var library = new MainWindow(store);
         var font = (Slider)library.FindName("FontSizeSlider");
         var valueLabel = (TextBlock)library.FindName("FontSizeValue");
-        Assert(font.Value == 100 && File.ReadAllText(settingsPath) == legacySettings,
-            "opening existing settings keeps the original font size without writing a preference");
+        var heightLimit = (Slider)library.FindName("HeightLimitSlider");
+        Assert(font.Value == 100 && heightLimit.Value == 100 && File.ReadAllText(settingsPath) == legacySettings,
+            "existing settings keep the original font size and full-screen height limit without writing preferences");
         var search = (TextBox)library.FindName("SearchBox");
         search.Text = "保留";
         var list = (ItemsControl)library.FindName("NoteList");
@@ -155,6 +156,9 @@ internal static partial class Checks
         Assert(ReferenceEquals(viewer.Document, card.Preview) && viewer.LayoutTransform.Value.M22 == 2 && search.FontSize == 26,
             "existing library previews and search text adopt the selected size without recreating the note card");
         settingsButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        heightLimit.Value = 62;
+        Assert(heightLimit.Value == 60 && note.HeightLimitPercent == 60 && store.LoadSettings().NoteHeightLimitPercent == 60,
+            "changing the height limit snaps to a five-percent tick, saves and updates existing notes");
         toggle.IsChecked = false;
         toggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
         var reopened = new MainWindow(new NoteStore(directory));
@@ -166,7 +170,8 @@ internal static partial class Checks
         foreach (var other in new[] { restored, fresh })
         {
             var body = (FrameworkElement)VisualTreeHelper.GetParent(Find<RichTextBox>((DependencyObject)other.Content));
-            Assert(body.LayoutTransform.Value.M22 == 2, "restored and newly created notes inherit the saved text size");
+            Assert(body.LayoutTransform.Value.M22 == 2 && other.HeightLimitPercent == 60,
+                "restored and newly created notes inherit the saved text size and height limit");
         }
         font.Value = 75;
         Assert(!store.LoadSettings().RandomNewNoteColor && store.LoadSettings().FontSizePercent == 75,
@@ -190,6 +195,9 @@ internal static partial class Checks
         Assert(font.Value == 75 && valueLabel.Text == "75%" && store.LoadSettings().FontSizePercent == 75 &&
                ((TextBlock)library.FindName("PageTitle")).FontSize == 16.5 && ((ScaleTransform)library.Resources["DocumentTextScale"]).ScaleX == .75,
                "a failed save rolls the slider, percentage and preview back to the saved size");
+        heightLimit.Value = 50;
+        Assert(heightLimit.Value == 60 && note.HeightLimitPercent == 60 && store.LoadSettings().NoteHeightLimitPercent == 60,
+            "a failed height limit save restores the slider and keeps the applied limit");
         File.WriteAllText(settingsPath, """{"FontSizePercent":0}""");
         try { store.LoadSettings(); throw new Exception("invalid font size accepted"); }
         catch (InvalidDataException) { Console.WriteLine("PASS an unsupported saved size follows the settings error path"); }

@@ -34,6 +34,12 @@
             <Setter Property="Foreground" Value="#737373"/>
             <Setter Property="Margin" Value="2,22,0,9"/>
         </Style>
+        <ResourceDictionary x:Key="SettingsSliderResources">
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="pack://application:,,,/PresentationFramework.Fluent;component/Themes/Fluent.Light.xaml"/>
+            </ResourceDictionary.MergedDictionaries>
+            <SolidColorBrush x:Key="SliderThumbBackground" Color="#414141"/>
+        </ResourceDictionary>
         <Style x:Key="SettingsSwitch" TargetType="CheckBox">
             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
             <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
@@ -157,20 +163,28 @@
                                 <Slider x:Name="FontSizeSlider" Grid.Row="1" Grid.ColumnSpan="2" Margin="0,3,0,2"
                                         IsSnapToTickEnabled="True" IsMoveToPointEnabled="True" LargeChange="25"
                                         AutomationProperties.Name="字体大小" AutomationProperties.HelpText="默认 100%，可用左右方向键微调。"
-                                        Thumb.DragStarted="FontSizeDragStarted" Thumb.DragCompleted="FontSizeDragCompleted">
-                                    <Slider.Resources>
-                                        <ResourceDictionary>
-                                            <ResourceDictionary.MergedDictionaries>
-                                                <ResourceDictionary Source="pack://application:,,,/PresentationFramework.Fluent;component/Themes/Fluent.Light.xaml"/>
-                                            </ResourceDictionary.MergedDictionaries>
-                                            <SolidColorBrush x:Key="SliderThumbBackground" Color="#414141"/>
-                                        </ResourceDictionary>
-                                    </Slider.Resources>
-                                </Slider>
+                                        Resources="{StaticResource SettingsSliderResources}"
+                                        Thumb.DragStarted="FontSizeDragStarted" Thumb.DragCompleted="FontSizeDragCompleted"/>
                                 <TextBlock Grid.Row="2" Text="文字预览" FontSize="14" Foreground="#484848" TextWrapping="Wrap"
                                            LayoutTransform="{DynamicResource DocumentTextScale}"/>
                                 <TextBlock Grid.Row="2" Grid.Column="1" Text="默认 100%" FontSize="{DynamicResource FontSize12}"
                                            Foreground="#767676" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                            </Grid>
+                            <Border Height="1" Background="#EAEAEA" Margin="15,0"/>
+                            <Grid Margin="15">
+                                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <TextBlock Text="便签高度上限" FontSize="{DynamicResource FontSize14}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                <TextBlock Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                           FontSize="{DynamicResource FontSize13}" FontWeight="SemiBold"
+                                           Text="{Binding Value, ElementName=HeightLimitSlider, StringFormat={}{0:0}%}"/>
+                                <Slider x:Name="HeightLimitSlider" Grid.Row="1" Grid.ColumnSpan="2" Margin="0,3,0,2"
+                                        IsSnapToTickEnabled="True" IsMoveToPointEnabled="True" LargeChange="10"
+                                        AutomationProperties.Name="便签高度上限" AutomationProperties.HelpText="默认 100%，可用左右方向键微调。"
+                                        Resources="{StaticResource SettingsSliderResources}"
+                                        Thumb.DragStarted="HeightLimitDragStarted" Thumb.DragCompleted="HeightLimitDragCompleted"/>
+                                <TextBlock Grid.Row="2" Grid.ColumnSpan="2" Text="按所在屏幕的可用高度计算，包含展开编辑的工具栏。"
+                                           FontSize="{DynamicResource FontSize12}" Foreground="#767676" TextWrapping="Wrap"/>
                             </Grid>
                             <Border Height="1" Background="#EAEAEA" Margin="15,0"/>
                             <CheckBox x:Name="RandomNoteColor" Style="{StaticResource SettingsSwitch}" Click="RandomNoteColorClick" AutomationProperties.Name="新建便签随机颜色">

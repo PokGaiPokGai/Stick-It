@@ -18,8 +18,8 @@ internal sealed partial class NoteEditor : RichTextBox
 {
     private const string Backtick = "\u0060";
     private const string FormattedNoteClipboard = "StickIt.Markdown";
-    internal static readonly DependencyProperty FitsWorkAreaProperty =
-        DependencyProperty.Register("FitsWorkArea", typeof(bool), typeof(NoteEditor));
+    internal static readonly DependencyProperty HideOverflowScrollbarProperty =
+        DependencyProperty.Register("HideOverflowScrollbar", typeof(bool), typeof(NoteEditor));
     private static readonly ResourceDictionary TaskStyles = new()
     {
         Source = new Uri("pack://application:,,,/Stick It;component/Assets/TaskStyles.xaml")
@@ -60,8 +60,7 @@ internal sealed partial class NoteEditor : RichTextBox
             Property = RangeBase.MaximumProperty, Value = 0d,
             Setters = { new Setter(OpacityProperty, 0d), new Setter(IsHitTestVisibleProperty, false) }
         });
-        // Suppress the thumb while a fitting window grows to its new height.
-        foreach (var property in new[] { IsReadOnlyProperty, FitsWorkAreaProperty })
+        foreach (var property in new[] { IsReadOnlyProperty, HideOverflowScrollbarProperty })
         {
             scrollStyle.Triggers.Add(new DataTrigger
             {

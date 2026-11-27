@@ -23,13 +23,17 @@ public sealed class NoteData
     // Cached reading height. Older files may contain the entire window height;
     // opening always measures the document at its current width.
     public double Height { get; set; } = 320;
+    public double? ManualMinimumHeight { get; set; }
+    public double? CompactHeight { get; set; }
     public bool IsOpen { get; set; } = true;
 }
 
 public sealed record NoteSettings
 {
     internal const int MinFontSizePercent = 75, MaxFontSizePercent = 200, FontSizeStep = 5;
+    internal const int MinNoteHeightPercent = 25, MaxNoteHeightPercent = 100, NoteHeightStep = 5;
     public int FontSizePercent { get; init; } = 100;
+    public int NoteHeightLimitPercent { get; init; } = MaxNoteHeightPercent;
     public bool RandomNewNoteColor { get; init; } = true;
 
     internal NoteData CreateNote(Random random) => new()
@@ -51,6 +55,9 @@ public sealed class NoteStore
         if (settings.FontSizePercent is < NoteSettings.MinFontSizePercent or > NoteSettings.MaxFontSizePercent ||
             settings.FontSizePercent % NoteSettings.FontSizeStep != 0)
             throw new InvalidDataException("字体大小设置无效。");
+        if (settings.NoteHeightLimitPercent is < NoteSettings.MinNoteHeightPercent or > NoteSettings.MaxNoteHeightPercent ||
+            settings.NoteHeightLimitPercent % NoteSettings.NoteHeightStep != 0)
+            throw new InvalidDataException("便签高度上限设置无效。");
         return settings;
     }
 
@@ -74,6 +81,8 @@ public sealed class NoteStore
                 if (note == null || note.Markdown == null || !ids.Add(note.Id) ||
                     !double.IsFinite(note.Left) || !double.IsFinite(note.Top) ||
                     !double.IsFinite(note.Width) || !double.IsFinite(note.Height) || note.Width < 160 || note.Height <= 0 ||
+                    (note.ManualMinimumHeight is double minimumHeight && (!double.IsFinite(minimumHeight) || minimumHeight <= 0)) ||
+                    (note.CompactHeight is double compactHeight && (!double.IsFinite(compactHeight) || compactHeight <= 0)) ||
                     note.Color == null || note.Color.Length != 7 || note.Color[0] != '#' ||
                     !int.TryParse(note.Color.AsSpan(1), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out _))
                     throw new InvalidDataException("便签数据格式不正确。");
