@@ -204,6 +204,7 @@ internal sealed partial class NoteEditor
 
     private void InsertBreak(bool soft)
     {
+        if (!soft && TryInsertDivider()) return;
         if (!Selection.IsEmpty) Selection.Text = "";
         var paragraph = CaretPosition.Paragraph;
         var start = NoteLists.TextStart(paragraph);
@@ -242,6 +243,24 @@ internal sealed partial class NoteEditor
         if (level > 0 && atEnd) ResetTypingStyle(next);
     }
 
+    private static bool CanInsertDivider(Paragraph paragraph)
+        => FormatOf(paragraph) == null && paragraph.Parent is FlowDocument or Section;
+
+    private static void InsertDividerBefore(Paragraph paragraph)
+        => NoteLists.BlocksOf(paragraph).InsertBefore(paragraph, Divider());
+
+    private bool TryInsertDivider()
+    {
+        if (!Selection.IsEmpty || CaretPosition.Paragraph is not { } marker || !CanInsertDivider(marker) ||
+            NoteLists.InlineText(marker.ContentStart, CaretPosition) != "---" ||
+            NoteLists.InlineText(CaretPosition, marker.ContentEnd).Length != 0) return false;
+
+        marker.Inlines.Clear();
+        InsertDividerBefore(marker);
+        CaretPosition = NoteLists.TextStart(marker);
+        return true;
+    }
+
     private void DeleteText(RoutedCommand command, object parameter)
     {
         var affected = SelectedParagraphs().ToArray();
@@ -250,6 +269,12 @@ internal sealed partial class NoteEditor
             var backward = command == EditingCommands.Backspace || command == EditingCommands.DeletePreviousWord;
             if (backward && CaretPosition.CompareTo(NoteLists.TextStart(paragraph)) <= 0)
             {
+                if (paragraph.PreviousBlock is Paragraph previous && FormatOf(previous) is BlockStyle.Divider && NoteLists.IsEmpty(previous))
+                {
+                    NoteLists.BlocksOf(previous).Remove(previous);
+                    CaretPosition = NoteLists.TextStart(paragraph);
+                    return;
+                }
                 if (HeadingLevel(paragraph) > 0)
                 {
                     if (NoteLists.IsEmpty(paragraph)) ResetEmptyHeading(paragraph);

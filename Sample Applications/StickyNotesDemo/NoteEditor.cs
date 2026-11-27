@@ -218,6 +218,8 @@ internal sealed partial class NoteEditor : RichTextBox
             };
         else if (prefix == ">")
             format = () => WrapQuote(paragraph);
+        else if (prefix == "---" && CanInsertDivider(paragraph))
+            format = () => InsertDividerBefore(paragraph);
         else if (prefix == Backtick + Backtick + Backtick)
             format = () => SetCodeBlock(paragraph, "");
         else return false;

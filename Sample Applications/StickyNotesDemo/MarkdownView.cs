@@ -126,6 +126,17 @@ public static class MarkdownView
         Margin = new Thickness(0, 4, 0, 10)
     };
 
+    internal static Paragraph Divider()
+    {
+        var paragraph = new Paragraph
+        {
+            BorderBrush = new SolidColorBrush(Color.FromArgb(45, 0, 0, 0)),
+            BorderThickness = new Thickness(0, 1, 0, 0), Margin = new Thickness(0, 8, 0, 8)
+        };
+        paragraph.SetValue(ParagraphFormatProperty, BlockStyle.Divider);
+        return paragraph;
+    }
+
     internal static InlineUIContainer TaskMarker(bool isChecked) => new(new CheckBox
     {
         IsChecked = isChecked, Focusable = false, Width = NoteLists.TaskWidth,
@@ -161,10 +172,7 @@ public static class MarkdownView
                     items.ListItems.Add(row);
                 }
                 return items;
-            case ThematicBreakBlock:
-                var divider = new Paragraph { BorderBrush=new SolidColorBrush(Color.FromArgb(45,0,0,0)), BorderThickness=new Thickness(0,1,0,0), Margin=new Thickness(0,8,0,8) };
-                divider.SetValue(ParagraphFormatProperty, BlockStyle.Divider);
-                return divider;
+            case ThematicBreakBlock: return Divider();
             case Markdig.Extensions.Tables.Table table:
                 var output = new System.Windows.Documents.Table { CellSpacing=0, Margin=new Thickness(0,4,0,10) };
                 var group = new TableRowGroup(); output.RowGroups.Add(group);

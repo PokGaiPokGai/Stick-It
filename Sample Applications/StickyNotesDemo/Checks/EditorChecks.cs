@@ -16,6 +16,7 @@ internal static partial class Checks
 
     private static void TestEditorBlocks(string temp, string output)
     {
+        TestDividerTyping();
         var note = new EditorSession("## 字");
         note.End(note.Body());
         note.Key(Key.Back);
@@ -227,6 +228,49 @@ internal static partial class Checks
         reopened = new EditorSession(store.Load().Single().Markdown);
         Assert(reopened.Markdown == note.Markdown && reopened.List(2).ListItems.Count == 2,
                "the edited list and checked task round-trip through the note store");
+    }
+
+    private static void TestDividerTyping()
+    {
+        var note = new EditorSession("上段");
+        note.End(note.Body());
+        note.Key(Key.Enter);
+        note.Type("---", drain: false);
+        note.Key(Key.Enter);
+        Assert(note.Markdown == "上段\n\n---\n\n<br>" &&
+               MarkdownView.FormatOf(note.Body(1)) is MarkdownView.BlockStyle.Divider &&
+               note.Editor.CaretPosition.Paragraph == note.Body(2),
+            "Enter after three dashes inserts a divider and leaves the caret below it");
+        note.Key(Key.Z, ModifierKeys.Control);
+        Assert(note.Body(1).Inlines.OfType<Run>().Any(run => run.Text == "---") && MarkdownView.FormatOf(note.Body(1)) == null,
+            "undo restores the three literal dashes");
+        note.Key(Key.Y, ModifierKeys.Control);
+        note.Type("下段");
+        Assert(note.Markdown == "上段\n\n---\n\n下段", "redo keeps subsequent typing below the divider");
+        var reopened = new EditorSession(note.Markdown);
+        Assert(MarkdownView.FormatOf(reopened.Body(1)) is MarkdownView.BlockStyle.Divider && reopened.Body(1).BorderThickness.Top > 0,
+            "the typed divider reopens with the Markdown divider formatting");
+        reopened.Window.DisposeWindow();
+        note.Start(note.Body(2));
+        note.Key(Key.Back);
+        Assert(note.Markdown == "上段\n\n下段", "Backspace below a divider removes the line and preserves both paragraphs");
+        note.Window.DisposeWindow();
+
+        note = new EditorSession("");
+        note.Type("---", drain: false);
+        note.Key(Key.Space, drain: false);
+        note.Type("续写", drain: false);
+        note.Key(Key.Enter);
+        Assert(note.Markdown == "---\n\n续写\n\n<br>", "Space transforms three dashes without losing fast subsequent typing");
+        note.Window.DisposeWindow();
+
+        var code = new EditorSession("~~~txt\n~~~");
+        code.End(code.Body());
+        code.Type("---", drain: false);
+        code.Key(Key.Enter);
+        Assert(MarkdownView.FormatOf(code.Body()) is MarkdownView.CodeBlockInfo && code.Markdown.Contains("\n---\n", StringComparison.Ordinal),
+            "three dashes inside a fenced code block remain code");
+        code.Window.DisposeWindow();
     }
 
     private sealed class EditorSession
