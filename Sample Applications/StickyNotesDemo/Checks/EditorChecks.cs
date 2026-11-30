@@ -238,7 +238,7 @@ internal static partial class Checks
         note.Type("---", drain: false);
         note.Key(Key.Enter);
         Assert(note.Markdown == "上段\n\n---\n\n<br>" &&
-               MarkdownView.FormatOf(note.Body(1)) is MarkdownView.BlockStyle.Divider &&
+               MarkdownView.IsDivider(note.Editor.Document.Blocks.ElementAt(1)) &&
                note.Editor.CaretPosition.Paragraph == note.Body(2),
             "Enter after three dashes inserts a divider and leaves the caret below it");
         note.Key(Key.Z, ModifierKeys.Control);
@@ -248,8 +248,10 @@ internal static partial class Checks
         note.Type("下段");
         Assert(note.Markdown == "上段\n\n---\n\n下段", "redo keeps subsequent typing below the divider");
         var reopened = new EditorSession(note.Markdown);
-        Assert(MarkdownView.FormatOf(reopened.Body(1)) is MarkdownView.BlockStyle.Divider && reopened.Body(1).BorderThickness.Top > 0,
+        var divider = (BlockUIContainer)reopened.Editor.Document.Blocks.ElementAt(1);
+        Assert(MarkdownView.IsDivider(divider) && divider.Child is Border { ActualHeight: 1, ActualWidth: > 240 },
             "the typed divider reopens with the Markdown divider formatting");
+        CheckDividerSpacing(reopened);
         reopened.Window.DisposeWindow();
         note.Start(note.Body(2));
         note.Key(Key.Back);
@@ -264,6 +266,17 @@ internal static partial class Checks
         Assert(note.Markdown == "---\n\n续写\n\n<br>", "Space transforms three dashes without losing fast subsequent typing");
         note.Window.DisposeWindow();
 
+        note = new EditorSession("上段");
+        note.End(note.Body());
+        var content = new DataObject(DataFormats.UnicodeText, "---");
+        var paste = new DataObjectPastingEventArgs(content, false, DataFormats.UnicodeText);
+        note.Editor.RaiseEvent(paste);
+        note.Type("下段");
+        Assert(paste.CommandCancelled && note.Markdown == "上段\n\n---\n\n下段" &&
+               note.Editor.CaretPosition.Paragraph == note.Body(2),
+            "pasting a divider leaves a writable paragraph below it");
+        note.Window.DisposeWindow();
+
         var code = new EditorSession("~~~txt\n~~~");
         code.End(code.Body());
         code.Type("---", drain: false);
@@ -271,6 +284,34 @@ internal static partial class Checks
         Assert(MarkdownView.FormatOf(code.Body()) is MarkdownView.CodeBlockInfo && code.Markdown.Contains("\n---\n", StringComparison.Ordinal),
             "three dashes inside a fenced code block remain code");
         code.Window.DisposeWindow();
+    }
+
+    private static void CheckDividerSpacing(EditorSession note)
+    {
+        static double Spacing(FlowDocument document)
+        {
+            double Top(Paragraph paragraph) => NoteLists.TextStart(paragraph).GetCharacterRect(LogicalDirection.Forward).Top;
+            return Top((Paragraph)document.Blocks.LastBlock) - Top((Paragraph)document.Blocks.FirstBlock);
+        }
+
+        static double PreviewSpacing(Window2 window)
+        {
+            var viewer = new FlowDocumentScrollViewer { Document = window.CreatePreview(), IsToolBarVisible = false };
+            viewer.Measure(new Size(320, 120));
+            viewer.Arrange(new Rect(0, 0, 320, 120));
+            viewer.UpdateLayout();
+            return Spacing(viewer.Document);
+        }
+
+        var plain = new EditorSession("上段\n\n下段");
+        try
+        {
+            var editorExtra = Spacing(note.Editor.Document) - Spacing(plain.Editor.Document);
+            var previewExtra = PreviewSpacing(note.Window) - PreviewSpacing(plain.Window);
+            Assert(editorExtra is > 0 and < 22 && previewExtra is > 0 and < 10,
+                $"the divider adds the rule and spacing without a body line (editor={editorExtra:F2}, preview={previewExtra:F2})");
+        }
+        finally { plain.Window.DisposeWindow(); }
     }
 
     private sealed class EditorSession

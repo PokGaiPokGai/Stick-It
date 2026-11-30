@@ -37,7 +37,7 @@ internal sealed partial class NoteEditor
     }
 
     private Paragraph[] FormattableParagraphs() => SelectedParagraphs()
-        .Where(p => FormatOf(p) is not (CodeBlockInfo or BlockStyle.Divider)).ToArray();
+        .Where(p => FormatOf(p) is not CodeBlockInfo).ToArray();
 
     private static void SetParagraphHeading(Paragraph[] paragraphs, int level)
     {
@@ -269,7 +269,7 @@ internal sealed partial class NoteEditor
             var backward = command == EditingCommands.Backspace || command == EditingCommands.DeletePreviousWord;
             if (backward && CaretPosition.CompareTo(NoteLists.TextStart(paragraph)) <= 0)
             {
-                if (paragraph.PreviousBlock is Paragraph previous && FormatOf(previous) is BlockStyle.Divider && NoteLists.IsEmpty(previous))
+                if (paragraph.PreviousBlock is { } previous && IsDivider(previous))
                 {
                     NoteLists.BlocksOf(previous).Remove(previous);
                     CaretPosition = NoteLists.TextStart(paragraph);

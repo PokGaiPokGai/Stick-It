@@ -68,6 +68,12 @@ internal sealed class NotePreview
                     CopyInlines(paragraph.Inlines, copy.Inlines);
                     lastParagraph = copy;
                     break;
+                case BlockUIContainer divider when MarkdownView.IsDivider(divider):
+                    var rule = MarkdownView.Divider();
+                    rule.Margin = new Thickness(0);
+                    target.Add(rule);
+                    remainingParagraphs--;
+                    break;
                 case List list:
                     var listCopy = new List
                     {

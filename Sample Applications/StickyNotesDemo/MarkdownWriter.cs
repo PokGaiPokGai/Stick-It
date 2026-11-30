@@ -71,8 +71,6 @@ internal static class MarkdownWriter
                 var text = WriteInlines(paragraph.Inlines, selection: selection);
                 if (selection != null && NoteLists.TaskOf(paragraph) is { Child: CheckBox task } marker && !Included(marker, selection))
                     text = (task.IsChecked == true ? "[x] " : "[ ] ") + text;
-                if (FormatOf(paragraph) is BlockStyle.Divider)
-                    return text.Length == 0 ? "---" : "---\n\n" + text;
                 var level = HeadingLevel(paragraph);
                 if (level > 0) return new string('#', level) + " " + text;
                 if (!insideList && (text.StartsWith("[ ] ", StringComparison.Ordinal) || text.StartsWith("[x] ", StringComparison.Ordinal)))
@@ -80,6 +78,8 @@ internal static class MarkdownWriter
                 if (text is "[ ] " or "[x] ")
                     return text + "<br>";
                 return text.Length == 0 ? "<br>" : text;
+            case BlockUIContainer divider when IsDivider(divider):
+                return "---";
             case Section section:
                 var children = WriteBlocks(section.Blocks, insideList, selection);
                 return section.Tag is BlockStyle.Quote || section.BorderThickness.Left > 0

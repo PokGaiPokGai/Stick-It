@@ -126,16 +126,14 @@ public static class MarkdownView
         Margin = new Thickness(0, 4, 0, 10)
     };
 
-    internal static Paragraph Divider()
+    internal static bool IsDivider(System.Windows.Documents.Block block)
+        => block is BlockUIContainer { Tag: BlockStyle.Divider };
+
+    internal static BlockUIContainer Divider() => new(new Border
     {
-        var paragraph = new Paragraph
-        {
-            BorderBrush = new SolidColorBrush(Color.FromArgb(45, 0, 0, 0)),
-            BorderThickness = new Thickness(0, 1, 0, 0), Margin = new Thickness(0, 8, 0, 8)
-        };
-        paragraph.SetValue(ParagraphFormatProperty, BlockStyle.Divider);
-        return paragraph;
-    }
+        Height = 1, Background = new SolidColorBrush(Color.FromArgb(45, 0, 0, 0)),
+        IsHitTestVisible = false
+    }) { Tag = BlockStyle.Divider, Margin = new Thickness(0, 8, 0, 8) };
 
     internal static InlineUIContainer TaskMarker(bool isChecked) => new(new CheckBox
     {

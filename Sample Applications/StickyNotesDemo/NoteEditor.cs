@@ -152,7 +152,7 @@ internal sealed partial class NoteEditor : RichTextBox
     private void QueueMarkdownInput(TextChangedEventArgs e)
     {
         if (IsReadOnly || !Selection.IsEmpty || e.UndoAction is UndoAction.Undo or UndoAction.Redo ||
-            CaretPosition.Paragraph is not { } paragraph || FormatOf(paragraph) is CodeBlockInfo or BlockStyle.Divider)
+            CaretPosition.Paragraph is not { } paragraph || FormatOf(paragraph) is CodeBlockInfo)
             return;
 
         var caret = CaretPosition;
@@ -357,7 +357,16 @@ internal sealed partial class NoteEditor : RichTextBox
             last = block;
         }
         if (replace) blocks.Remove(paragraph);
-        CaretPosition = last.ContentEnd.GetInsertionPosition(LogicalDirection.Backward);
+        if (IsDivider(last))
+        {
+            if (last.NextBlock is not Paragraph next)
+            {
+                next = new Paragraph();
+                blocks.InsertAfter(last, next);
+            }
+            CaretPosition = NoteLists.TextStart(next);
+        }
+        else CaretPosition = last.ContentEnd.GetInsertionPosition(LogicalDirection.Backward);
     }
 
     private void InsertInlines(Paragraph source, TextPointer caret)

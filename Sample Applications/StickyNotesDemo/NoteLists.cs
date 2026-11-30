@@ -324,7 +324,7 @@ internal static class NoteLists
             previous = null;
             switch (block)
             {
-                case Paragraph paragraph when MarkdownView.FormatOf(paragraph) is not (MarkdownView.CodeBlockInfo or MarkdownView.BlockStyle.Divider):
+                case Paragraph paragraph when MarkdownView.FormatOf(paragraph) is not MarkdownView.CodeBlockInfo:
                     paragraph.Margin = inList ? ItemMargin : BodyMargin;
                     paragraph.Padding = new Thickness(0);
                     var task = paragraph.Parent is ListItem item && item.Blocks.FirstBlock == paragraph &&
