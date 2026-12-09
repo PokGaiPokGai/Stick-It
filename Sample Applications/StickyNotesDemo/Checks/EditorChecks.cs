@@ -11,12 +11,13 @@ using StickyNotesDemo;
 
 internal static partial class Checks
 {
-    private const ModifierKeys FormatShortcut = ModifierKeys.Control | ModifierKeys.Shift;
-    private const ModifierKeys HeadingShortcut = ModifierKeys.Control | ModifierKeys.Alt;
+    private const ModifierKeys ControlShift = ModifierKeys.Control | ModifierKeys.Shift;
 
     private static void TestEditorBlocks(string temp, string output)
     {
         TestDividerTyping();
+        TestHeadingFolding();
+        TestHeadingPrefixOnExistingText();
         var note = new EditorSession("## 字");
         note.End(note.Body());
         note.Key(Key.Back);
@@ -24,7 +25,7 @@ internal static partial class Checks
         note.Key(Key.Z, ModifierKeys.Control);
         Assert(note.Body().FontSize == 22 && note.Markdown == "## 字",
                $"undo restores heading content and its block format together (size={note.Body().FontSize}, saved={note.Markdown}, text={note.Window.PlainText})");
-        note.Key(Key.Z, FormatShortcut);
+        note.Key(Key.Z, ControlShift);
         note.Type("新文字");
         Assert(note.Markdown == "新文字" && note.Body().Inlines.FirstInline.FontSize == 14,
                "typing after redo inherits body formatting");
@@ -34,8 +35,8 @@ internal static partial class Checks
         note.Key(Key.Back);
         Assert(note.Markdown == "正文\n\n标题" && note.Editor.CaretPosition.Paragraph == note.Body(1),
                "Backspace at a nonempty heading start drops the heading and preserves both paragraphs");
-        note.Key(Key.D2, HeadingShortcut);
-        Assert(note.Markdown == "正文\n\n## 标题", "heading keyboard shortcut applies to the current paragraph");
+        note.ToggleFormat("标题");
+        Assert(note.Markdown == "正文\n\n## 标题", "the heading button applies to the current paragraph");
         note.Editor.Undo();
         Assert(note.Markdown == "正文\n\n标题", "undo restores heading format without a text change");
         note.Editor.Redo();
@@ -74,17 +75,17 @@ internal static partial class Checks
 
         note = new EditorSession("格式");
         note.Select(note.Body(), note.Body());
-        note.Key(Key.B, ModifierKeys.Control);
-        note.Key(Key.I, ModifierKeys.Control);
-        note.Key(Key.X, FormatShortcut);
-        note.Key(Key.U, ModifierKeys.Control);
+        note.ToggleFormat("粗体");
+        note.ToggleFormat("斜体");
+        note.ToggleFormat("删除线");
+        note.ToggleFormat("下划线");
         Assert(note.Markdown == "<s><u><em><strong>格式</strong></em></u></s>",
-               "inline keyboard shortcuts combine bold, italic, strike and underline");
+               "inline format buttons combine bold, italic, strike and underline");
 
         note = new EditorSession("- 第一项\n- 第二项\n- 第三项");
         var second = note.Row(0, 1);
         note.Select(second, note.Row(0, 2), excludeEnd: true);
-        note.Key(Key.D7, FormatShortcut);
+        note.ToggleFormat("编号");
         Assert(note.Markdown == "- 第一项\n\n1. 第二项\n\n- 第三项" &&
                note.Editor.Selection.Start.Paragraph == second &&
                note.Editor.Selection.End.Paragraph == note.Row(2),
@@ -110,13 +111,13 @@ internal static partial class Checks
 
         note = new EditorSession("- 父项\n- [x] 待办子项\n- 普通子项");
         note.Select(note.Row(1), note.Row(2));
-        note.Key(Key.OemCloseBrackets, ModifierKeys.Control);
+        note.Key(Key.Tab);
         var parent = note.List(0).ListItems.FirstListItem;
         Assert(note.Editor.Document.Blocks.Count == 1 && parent.Blocks.OfType<List>().Count() == 2 &&
                parent.Blocks.OfType<List>().First().MarkerStyle == TextMarkerStyle.None &&
                note.Markdown.Contains("- [x] 待办子项", StringComparison.Ordinal),
                "indent moves adjacent tasks and bullets to the same level under the previous row");
-        note.Key(Key.OemOpenBrackets, ModifierKeys.Control);
+        note.Key(Key.Tab, ModifierKeys.Shift);
         Assert(note.Markdown == "- 父项\n\n- [x] 待办子项\n\n- 普通子项",
                "outdent restores a mixed selection without changing order or task state");
 
@@ -181,8 +182,8 @@ internal static partial class Checks
         Assert(note.Markdown == "- [x] 完成\n\n续写\n\n- [ ] 后续",
                "Backspace at task text start removes the marker without deleting content");
         note.Start(note.Body(1));
-        note.Key(Key.D9, FormatShortcut);
-        Assert(note.Markdown == "- [x] 完成\n- [ ] 续写\n- [ ] 后续", "task shortcut joins adjacent tasks and preserves checked states");
+        note.ToggleFormat("待办");
+        Assert(note.Markdown == "- [x] 完成\n- [ ] 续写\n- [ ] 后续", "the task button joins adjacent tasks and preserves checked states");
 
         note = new EditorSession("- [x] 完成");
         note.Start(note.Row(0));
@@ -207,8 +208,8 @@ internal static partial class Checks
         note.End(note.Row(1));
         note.Key(Key.Enter);
         note.Type("通过底栏创建的项目");
-        note.Key(Key.D8, FormatShortcut);
-        Assert(note.Markdown.EndsWith("- 通过底栏创建的项目", StringComparison.Ordinal), "bullet shortcut can change one task back to a bullet");
+        note.ToggleFormat("项目符号");
+        Assert(note.Markdown.EndsWith("- 通过底栏创建的项目", StringComparison.Ordinal), "the bullet button can change one task back to a bullet");
         note.Key(Key.Enter);
         note.Type("新一项");
         var screenshot = Path.Combine(output, "list-editing-preview.png");
@@ -230,6 +231,96 @@ internal static partial class Checks
                "the edited list and checked task round-trip through the note store");
     }
 
+    private static void TestHeadingPrefixOnExistingText()
+    {
+        var note = new EditorSession("已有文字");
+        try
+        {
+            note.Start(note.Body());
+            note.Type("## 新前缀 ");
+            Assert(note.Markdown == "## 新前缀 已有文字" && note.Editor.Document.Blocks.Count == 1 &&
+                   NoteLists.InlineText(NoteLists.TextStart(note.Body()), note.Editor.CaretPosition) == "新前缀 ",
+                "a composed Markdown prefix formats existing text and keeps the caret beside the inserted words");
+        }
+        finally { note.Window.DisposeWindow(); }
+
+        note = new EditorSession("已有文字");
+        try
+        {
+            note.Start(note.Body());
+            var paste = new DataObjectPastingEventArgs(new DataObject(DataFormats.UnicodeText, "## "), false, DataFormats.UnicodeText);
+            note.Editor.RaiseEvent(paste);
+            Assert(paste.CommandCancelled && note.Markdown == "## 已有文字" && note.Editor.Document.Blocks.Count == 1,
+                "pasting a heading marker at the start formats the existing line");
+        }
+        finally { note.Window.DisposeWindow(); }
+
+        note = new EditorSession(@"\#\# 已有文字");
+        try
+        {
+            note.End(note.Body());
+            note.Key(Key.Enter);
+            Assert(note.Markdown == "## 已有文字\n\n<br>" && MarkdownView.HeadingLevel(note.Body(1)) == 0,
+                "Enter commits a completed heading and moves to body text");
+        }
+        finally { note.Window.DisposeWindow(); }
+    }
+
+    private static void TestHeadingFolding()
+    {
+        var note = new EditorSession("# 一节\n\n说明\n\n## 子节\n\n- [x] 已完成\n\n### 深层\n\n内容\n\n# 二节\n\n结尾");
+        try
+        {
+            var editor = (NoteEditor)note.Editor;
+            var markdown = editor.Markdown;
+            editor.ToggleHeadingFold(note.Body(2));
+            Assert(NoteEditor.IsHeadingFolded(note.Body(2)) && note.Body(4).Inlines.FirstInline is Run { Text: "二节" } &&
+                   editor.Markdown == markdown && note.Window.PlainText.Contains("已完成", StringComparison.Ordinal),
+                "folding a subheading hides its descendants through the next higher heading and retains saved and searchable content");
+
+            editor.ToggleHeadingFold(note.Body());
+            Assert(NoteEditor.IsHeadingFolded(note.Body()) && editor.Document.Blocks.Count == 4 && editor.Markdown == markdown,
+                "folding the parent leaves the sibling chapter visible and preserves the document");
+            Assert(MarkdownWriter.WriteSelection(editor.Document, new TextRange(editor.Document.ContentStart, editor.Document.ContentEnd)) == markdown,
+                "copying the whole folded note keeps the hidden chapters in its Markdown");
+            Invoke(note.Window, "FinishEditing");
+            editor.ToggleHeadingFold(note.Body());
+            Assert(editor.IsReadOnly && NoteEditor.IsHeadingFolded(note.Body(2)) && editor.Markdown == markdown,
+                "expanding in reading mode restores the previously folded child state");
+
+            Invoke(note.Window, "BeginEditing");
+            note.Start(note.Body(4));
+            note.Key(Key.Back);
+            Assert(!NoteEditor.IsHeadingFolded(note.Body(2)) && editor.Markdown == markdown &&
+                   note.Row(3).Inlines.FirstInline is InlineUIContainer { Child: CheckBox { IsChecked: true } },
+                "Backspace beside folded content expands it and preserves the checked task");
+            note.Key(Key.Z, ModifierKeys.Control);
+            Assert(NoteEditor.IsHeadingFolded(note.Body(2)) && editor.Markdown == markdown,
+                "undo of a fold transition retains full note contents");
+            note.Start(note.Body(2));
+            note.ToggleFormat("标题");
+            Assert(editor.Markdown == markdown.Replace("## 子节", "子节", StringComparison.Ordinal),
+                "clearing a folded heading restores its body in the same edit");
+        }
+        finally { note.Window.DisposeWindow(); }
+
+        const string original = "正文\n\n# 第一节\n\n隐藏内容\n\n# 第二节\n\n结尾";
+        note = new EditorSession(original);
+        try
+        {
+            var editor = (NoteEditor)note.Editor;
+            editor.ToggleHeadingFold(note.Body(1));
+            note.Select(note.Body(), note.Body(1));
+            note.Type("替换");
+            Assert(note.Markdown == "替换\n\n隐藏内容\n\n# 第二节\n\n结尾" && editor.Document.Blocks.All(block => block is Paragraph),
+                "replacing a folded title with body text shows its content and keeps the sibling chapter");
+            note.Key(Key.Z, ModifierKeys.Control);
+            Assert(note.Markdown == original && NoteEditor.IsHeadingFolded(note.Body(1)),
+                "one undo restores the title and its original fold");
+        }
+        finally { note.Window.DisposeWindow(); }
+    }
+
     private static void TestDividerTyping()
     {
         var note = new EditorSession("上段");
@@ -237,25 +328,40 @@ internal static partial class Checks
         note.Key(Key.Enter);
         note.Type("---", drain: false);
         note.Key(Key.Enter);
-        Assert(note.Markdown == "上段\n\n---\n\n<br>" &&
-               MarkdownView.IsDivider(note.Editor.Document.Blocks.ElementAt(1)) &&
-               note.Editor.CaretPosition.Paragraph == note.Body(2),
-            "Enter after three dashes inserts a divider and leaves the caret below it");
+        Assert(note.Markdown == "上段\n\n---" && MarkdownView.IsDivider(note.Editor.Document.Blocks.LastBlock),
+            "Enter after three dashes inserts a divider without saving an empty paragraph");
+        note.Key(Key.Back);
+        Assert(note.Markdown == "上段\n\n---", "Backspace at the divider's continuation position keeps the divider");
         note.Key(Key.Z, ModifierKeys.Control);
         Assert(note.Body(1).Inlines.OfType<Run>().Any(run => run.Text == "---") && MarkdownView.FormatOf(note.Body(1)) == null,
             "undo restores the three literal dashes");
         note.Key(Key.Y, ModifierKeys.Control);
         note.Type("下段");
         Assert(note.Markdown == "上段\n\n---\n\n下段", "redo keeps subsequent typing below the divider");
+        CheckDividerSpacing(note);
         var reopened = new EditorSession(note.Markdown);
         var divider = (BlockUIContainer)reopened.Editor.Document.Blocks.ElementAt(1);
         Assert(MarkdownView.IsDivider(divider) && divider.Child is Border { ActualHeight: 1, ActualWidth: > 240 },
             "the typed divider reopens with the Markdown divider formatting");
         CheckDividerSpacing(reopened);
         reopened.Window.DisposeWindow();
+        note.Window.DisposeWindow();
+
+        note = new EditorSession("上段\n\n---\n\n<br>\n\n下段");
         note.Start(note.Body(2));
         note.Key(Key.Back);
-        Assert(note.Markdown == "上段\n\n下段", "Backspace below a divider removes the line and preserves both paragraphs");
+        Assert(note.Markdown == "上段\n\n---\n\n下段" && note.Editor.CaretPosition.Paragraph == note.Body(2),
+            "deleting an existing blank below a divider removes just that blank");
+        note.Key(Key.Back);
+        Assert(note.Markdown == "上段\n\n---\n\n下段", "holding Backspace at the next paragraph keeps the divider");
+        note.Window.DisposeWindow();
+
+        note = new EditorSession("上段\n\n---\n\n<br>");
+        Assert(MarkdownView.IsDivider(note.Editor.Document.Blocks.LastBlock),
+            "opening an older note drops the trailing paragraph saved by the divider shortcut");
+        note.Editor.CaretPosition = note.Editor.Document.ContentEnd;
+        note.Type("下段");
+        Assert(note.Markdown == "上段\n\n---\n\n下段", "typing after a reopened terminal divider starts directly below it");
         note.Window.DisposeWindow();
 
         note = new EditorSession("");
@@ -308,7 +414,7 @@ internal static partial class Checks
         {
             var editorExtra = Spacing(note.Editor.Document) - Spacing(plain.Editor.Document);
             var previewExtra = PreviewSpacing(note.Window) - PreviewSpacing(plain.Window);
-            Assert(editorExtra is > 0 and < 22 && previewExtra is > 0 and < 10,
+            Assert(editorExtra is > 0 and < 8 && previewExtra is > 0 and < 10,
                 $"the divider adds the rule and spacing without a body line (editor={editorExtra:F2}, preview={previewExtra:F2})");
         }
         finally { plain.Window.DisposeWindow(); }
@@ -347,6 +453,12 @@ internal static partial class Checks
         internal void End(Paragraph paragraph) => Editor.CaretPosition = paragraph.ContentEnd.GetInsertionPosition(LogicalDirection.Backward);
         internal void Select(Paragraph first, Paragraph last, bool excludeEnd = false)
             => Editor.Selection.Select(TextStart(first), excludeEnd ? TextStart(last) : last.ContentEnd);
+
+        internal void ToggleFormat(string name)
+        {
+            FormatToggle(FindFormatButton(FormattingBar(Window), name)).Toggle();
+            Drain();
+        }
 
         internal void Key(Key key, ModifierKeys modifiers = ModifierKeys.None, bool drain = true)
         {

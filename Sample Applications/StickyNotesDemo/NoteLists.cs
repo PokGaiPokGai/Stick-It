@@ -19,8 +19,9 @@ internal static class NoteLists
     private static Thickness ListPadding(Kind kind) => new(kind == Kind.Bullets ? 16 : 26, 0, 0, 0);
     private static readonly DependencyProperty TaskCompletedProperty = DependencyProperty.RegisterAttached(
         "TaskCompleted", typeof(bool), typeof(NoteLists), new PropertyMetadata(false));
-    internal static readonly Style TaskParagraphStyle = new(typeof(Paragraph))
+    internal static readonly Style ParagraphStyle = new(typeof(Paragraph))
     {
+        Setters = { new Setter(Paragraph.MarginProperty, BodyMargin) },
         Triggers =
         {
             new Trigger
@@ -325,7 +326,14 @@ internal static class NoteLists
             switch (block)
             {
                 case Paragraph paragraph when MarkdownView.FormatOf(paragraph) is not MarkdownView.CodeBlockInfo:
-                    paragraph.Margin = inList ? ItemMargin : BodyMargin;
+                    var margin = inList ? ItemMargin : BodyMargin;
+                    // FlowDocument collapses adjacent margins. Build on the regular paragraph gap.
+                    paragraph.Margin = MarkdownView.HeadingLevel(paragraph) switch
+                    {
+                        1 => new Thickness(0, margin.Bottom + 4, 0, margin.Bottom + 2),
+                        2 => new Thickness(0, margin.Bottom, 0, margin.Bottom),
+                        _ => margin
+                    };
                     paragraph.Padding = new Thickness(0);
                     var task = paragraph.Parent is ListItem item && item.Blocks.FirstBlock == paragraph &&
                                TaskOf(paragraph) != null;

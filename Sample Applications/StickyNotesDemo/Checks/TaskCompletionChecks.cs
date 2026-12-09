@@ -36,7 +36,7 @@ internal static partial class Checks
         note.Key(Key.Z, ModifierKeys.Control);
         Assert(note.Markdown == uncheckedMarkdown && !TaskCheckbox(note.Row(0)).IsChecked.Value && !ShowsTaskStrike(note.Row(0)),
             "undo restores the unchecked marker, completion style and saved content");
-        note.Key(Key.Z, FormatShortcut);
+        note.Key(Key.Z, ControlShift);
         Assert(note.Markdown == checkedMarkdown && TaskCheckbox(note.Row(0)).IsChecked.Value && ShowsTaskStrike(note.Row(0)),
             "redo restores the completed task");
         task = note.Row(0);
@@ -56,7 +56,7 @@ internal static partial class Checks
         DrainFormatting();
         var strike = FindFormatButton(FormattingBar(note.Window), "删除线");
         Assert(strike.IsChecked == false, "completion styling does not activate the manual strikethrough button");
-        note.Key(Key.X, FormatShortcut);
+        note.ToggleFormat("删除线");
         Assert(strike.IsChecked == true && note.Markdown.StartsWith("- [x] <s>阅读并记录</s>", StringComparison.Ordinal),
                "manual strikethrough can be applied while the task is checked");
         FormatToggle(TaskCheckbox(task)).Toggle();
@@ -64,18 +64,18 @@ internal static partial class Checks
         Assert(!ShowsTaskStrike(task) && strike.IsChecked == true &&
                note.Markdown.StartsWith("- [ ] <s>阅读并记录</s>", StringComparison.Ordinal),
                "unchecking removes only the completion strike");
-        note.Key(Key.X, FormatShortcut);
+        note.ToggleFormat("删除线");
         Assert(note.Markdown == uncheckedMarkdown, "manual strikethrough remains separately removable");
 
         note = new EditorSession("- [x] 已完成");
         note.End(note.Row(0));
-        note.Key(Key.D9, FormatShortcut);
+        note.ToggleFormat("待办");
         Assert(note.Markdown == "已完成" && !ShowsTaskStrike(note.Body()),
                "converting a checked task to body text clears the completion strike");
         note.Key(Key.Z, ModifierKeys.Control);
         Assert(note.Markdown == "- [x] 已完成" && ShowsTaskStrike(note.Row(0)),
                "undo restores the checked task and its completion strike");
-        note.Key(Key.Z, FormatShortcut);
+        note.Key(Key.Z, ControlShift);
         Assert(note.Markdown == "已完成" && !ShowsTaskStrike(note.Body()),
                "redo removes the completion strike with the checkbox");
 
@@ -87,8 +87,8 @@ internal static partial class Checks
         Assert(note.Markdown == "- [ ] label extra", "undoing completion leaves the preceding text edit intact");
         note.Key(Key.Z, ModifierKeys.Control);
         Assert(note.Markdown == "- [ ] label", "the previous typing operation remains next in undo history");
-        note.Key(Key.Z, FormatShortcut);
-        note.Key(Key.Z, FormatShortcut);
+        note.Key(Key.Z, ControlShift);
+        note.Key(Key.Z, ControlShift);
         Assert(note.Markdown == "- [x] label extra", "typing and completion redo in their original order");
     }
 

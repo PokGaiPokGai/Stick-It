@@ -39,7 +39,7 @@ internal static class MarkdownWriter
         selection != null && selection.Start.CompareTo(element.ContentStart) > 0 ? selection.Start : element.ContentStart,
         selection != null && selection.End.CompareTo(element.ContentEnd) < 0 ? selection.End : element.ContentEnd);
 
-    private static string WriteBlocks(BlockCollection blocks, bool insideList = false, TextRange selection = null)
+    internal static string WriteBlocks(IEnumerable<Block> blocks, bool insideList = false, TextRange selection = null)
     {
         var output = new List<string>();
         var previousDelimiter = ' ';
@@ -80,6 +80,8 @@ internal static class MarkdownWriter
                 return text.Length == 0 ? "<br>" : text;
             case BlockUIContainer divider when IsDivider(divider):
                 return "---";
+            case BlockUIContainer { Tag: FoldedSection folded }:
+                return folded.Markdown;
             case Section section:
                 var children = WriteBlocks(section.Blocks, insideList, selection);
                 return section.Tag is BlockStyle.Quote || section.BorderThickness.Left > 0

@@ -76,38 +76,20 @@ internal sealed partial class NoteEditor
         if (key == Key.Space && modifiers is ModifierKeys.None or ModifierKeys.Shift)
             typingPending = true;
 
-        if (modifiers == (ModifierKeys.Control | ModifierKeys.Shift))
+        if (modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && key == Key.Z)
         {
-            switch (key)
-            {
-                case Key.D7: ToggleListKind(ListKind.Numbers); break;
-                case Key.D8: ToggleListKind(ListKind.Bullets); break;
-                case Key.D9: ToggleTask(); break;
-                case Key.X: ToggleMark(InlineStyle.Strike); break;
-                case Key.Z: CommitTyping(); Redo(); break;
-                default: return;
-            }
+            CommitTyping();
+            Redo();
         }
         else if (modifiers == ModifierKeys.Control)
         {
             switch (key)
             {
-                case Key.B: ToggleMark(InlineStyle.Bold); break;
-                case Key.I: ToggleMark(InlineStyle.Italic); break;
-                case Key.U: ToggleMark(InlineStyle.Underline); break;
+                case Key.Space: if (!HandleChineseImeToggle(e)) return; break;
                 case Key.Z: CommitTyping(); Undo(); break;
                 case Key.Y: CommitTyping(); Redo(); break;
-                case Key.OemOpenBrackets: if (!ChangeIndentation(increase: false)) return; break;
-                case Key.OemCloseBrackets: if (!ChangeIndentation(increase: true)) return; break;
                 default: return;
             }
-        }
-        else if (modifiers == (ModifierKeys.Control | ModifierKeys.Alt) && key is >= Key.D0 and <= Key.D6)
-        {
-            CommitTyping();
-            var paragraphs = FormattableParagraphs();
-            if (paragraphs.Length != 0)
-                Change(() => SetParagraphHeading(paragraphs, key - Key.D0), preserveSelection: true);
         }
         else if (key == Key.Tab && modifiers is ModifierKeys.None or ModifierKeys.Shift)
         {
@@ -128,22 +110,13 @@ internal sealed partial class NoteEditor
     {
         if (IsReadOnly || runningNativeCommand || e.Command is not RoutedCommand command) return;
 
-        if (MoveBeforeTask(command))
+        if (IsFormattingCommand(command) || MoveBeforeTask(command))
         {
             e.Handled = true;
             return;
         }
 
-        if (command == EditingCommands.ToggleBullets || command == EditingCommands.ToggleNumbering)
-            ToggleList(command == EditingCommands.ToggleNumbering);
-        else if (command == EditingCommands.ToggleBold)
-            ToggleMark(InlineStyle.Bold);
-        else if (command == EditingCommands.ToggleItalic)
-            ToggleMark(InlineStyle.Italic);
-        else if (command == EditingCommands.ToggleUnderline)
-            ToggleMark(InlineStyle.Underline);
-        else if (command == EditingCommands.TabForward || command == EditingCommands.TabBackward ||
-                 command == EditingCommands.IncreaseIndentation || command == EditingCommands.DecreaseIndentation)
+        if (command == EditingCommands.TabForward || command == EditingCommands.TabBackward)
         {
             if (!ChangeIndentation(command == EditingCommands.TabForward || command == EditingCommands.IncreaseIndentation))
                 return;
@@ -170,6 +143,18 @@ internal sealed partial class NoteEditor
 
         e.Handled = true;
     }
+
+    // WPF also registers shortcuts for internal formatting commands.
+    private static bool IsFormattingCommand(RoutedCommand command) => command.OwnerType == typeof(EditingCommands) &&
+        command.Name is nameof(EditingCommands.ToggleBold) or nameof(EditingCommands.ToggleItalic) or
+            nameof(EditingCommands.ToggleUnderline) or nameof(EditingCommands.ToggleSubscript) or
+            nameof(EditingCommands.ToggleSuperscript) or nameof(EditingCommands.ToggleBullets) or
+            nameof(EditingCommands.ToggleNumbering) or nameof(EditingCommands.IncreaseFontSize) or
+            nameof(EditingCommands.DecreaseFontSize) or nameof(EditingCommands.IncreaseIndentation) or
+            nameof(EditingCommands.DecreaseIndentation) or nameof(EditingCommands.AlignLeft) or
+            nameof(EditingCommands.AlignCenter) or nameof(EditingCommands.AlignRight) or
+            nameof(EditingCommands.AlignJustify) or "ApplySingleSpace" or "ApplyOneAndAHalfSpace" or
+            "ApplyDoubleSpace" or "RemoveListMarkers" or "CopyFormat" or "PasteFormat";
 
     private bool MoveBeforeTask(RoutedCommand command)
     {
@@ -205,6 +190,11 @@ internal sealed partial class NoteEditor
     private void InsertBreak(bool soft)
     {
         if (!soft && TryInsertDivider()) return;
+        if (!soft && Selection.IsEmpty && CaretPosition.Paragraph is { } marked && FormatOf(marked) is not CodeBlockInfo &&
+            NoteLists.InlineText(CaretPosition, marked.ContentEnd).Length == 0 &&
+            ReadHeadingMarker(marked, NoteLists.TextStart(marked)) is { } heading)
+            ApplyBlockShortcut(marked, new TextRange(NoteLists.TextStart(marked), heading.End), false,
+                () => SetParagraphHeading([marked], heading.Level));
         if (!Selection.IsEmpty) Selection.Text = "";
         var paragraph = CaretPosition.Paragraph;
         var start = NoteLists.TextStart(paragraph);
@@ -246,8 +236,19 @@ internal sealed partial class NoteEditor
     private static bool CanInsertDivider(Paragraph paragraph)
         => FormatOf(paragraph) == null && paragraph.Parent is FlowDocument or Section;
 
-    private static void InsertDividerBefore(Paragraph paragraph)
-        => NoteLists.BlocksOf(paragraph).InsertBefore(paragraph, Divider());
+    private static TextPointer ReplaceDividerMarker(Paragraph paragraph)
+    {
+        var blocks = NoteLists.BlocksOf(paragraph);
+        var divider = Divider();
+        blocks.InsertBefore(paragraph, divider);
+        // The Space shortcut can finish after the user has already typed text.
+        if (NoteLists.InlineText(paragraph.ContentStart, paragraph.ContentEnd).Length > 0)
+            return NoteLists.TextStart(paragraph);
+
+        // WPF can insert the next paragraph when text is entered at this boundary.
+        blocks.Remove(paragraph);
+        return divider.ElementEnd;
+    }
 
     private bool TryInsertDivider()
     {
@@ -256,25 +257,35 @@ internal sealed partial class NoteEditor
             NoteLists.InlineText(CaretPosition, marker.ContentEnd).Length != 0) return false;
 
         marker.Inlines.Clear();
-        InsertDividerBefore(marker);
-        CaretPosition = NoteLists.TextStart(marker);
+        CaretPosition = ReplaceDividerMarker(marker);
         return true;
     }
 
     private void DeleteText(RoutedCommand command, object parameter)
     {
+        var backward = command == EditingCommands.Backspace || command == EditingCommands.DeletePreviousWord;
+        if (Selection.IsEmpty && command != ApplicationCommands.Cut && ExpandFoldBeforeDeleting(backward)) return;
+        if (Selection.IsEmpty && backward && CaretPosition.Parent is BlockUIContainer rule &&
+            IsDivider(rule) && CaretPosition.CompareTo(rule.ContentEnd) == 0)
+            return;
+
         var affected = SelectedParagraphs().ToArray();
         if (Selection.IsEmpty && CaretPosition.Paragraph is { } paragraph)
         {
-            var backward = command == EditingCommands.Backspace || command == EditingCommands.DeletePreviousWord;
-            if (backward && CaretPosition.CompareTo(NoteLists.TextStart(paragraph)) <= 0)
+            if (command != ApplicationCommands.Cut && paragraph.PreviousBlock is { } divider && IsDivider(divider) &&
+                CaretPosition.CompareTo(NoteLists.TextStart(paragraph)) == 0)
             {
-                if (paragraph.PreviousBlock is { } previous && IsDivider(previous))
+                if (FormatOf(paragraph) == null && NoteLists.InlineText(paragraph.ContentStart, paragraph.ContentEnd).Length == 0)
                 {
-                    NoteLists.BlocksOf(previous).Remove(previous);
-                    CaretPosition = NoteLists.TextStart(paragraph);
+                    var next = paragraph.NextBlock as Paragraph;
+                    NoteLists.BlocksOf(paragraph).Remove(paragraph);
+                    CaretPosition = next != null ? NoteLists.TextStart(next) : divider.ElementEnd;
                     return;
                 }
+                if (backward) return;
+            }
+            if (backward && CaretPosition.CompareTo(NoteLists.TextStart(paragraph)) <= 0)
+            {
                 if (HeadingLevel(paragraph) > 0)
                 {
                     if (NoteLists.IsEmpty(paragraph)) ResetEmptyHeading(paragraph);

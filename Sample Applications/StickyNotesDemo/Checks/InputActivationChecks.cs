@@ -45,7 +45,7 @@ internal static partial class Checks
             finally { offlineKeyboard.ActiveModifiers = ModifierKeys.None; }
             Assert(!switchKey.Handled && !session.Editor.IsReadOnly && session.Markdown == "已有内容中文" &&
                    session.Editor.Selection.GetPropertyValue(TextElement.FontWeightProperty).Equals(FontWeights.Bold),
-                "Ctrl+Space is left unhandled for the input method and preserves text, formatting and editing state");
+                "Ctrl+Space outside keyboard focus leaves the input method, text, formatting and editing state alone");
             session.Editor.Selection.ApplyPropertyValue(TextElement.FontWeightProperty, FontWeights.Normal);
             Activate(false);
             Activate(true);

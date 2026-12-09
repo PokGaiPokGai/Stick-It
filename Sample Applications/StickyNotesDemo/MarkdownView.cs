@@ -34,6 +34,9 @@ public static class MarkdownView
     public static FlowDocument Render(string markdown)
         => Render(Markdig.Markdown.Parse(markdown, Pipeline));
 
+    internal static FlowDocument RenderFoldedContent(string markdown)
+        => Render(Markdig.Markdown.Parse(markdown, Pipeline), removeLegacyDividerBlank: false);
+
     internal static bool IsBlankNote(string markdown)
     {
         if (string.IsNullOrWhiteSpace(markdown)) return true;
@@ -76,16 +79,25 @@ public static class MarkdownView
         return (inline.Span.Start, Paragraph(fragment));
     }
 
-    private static FlowDocument Render(MarkdownDocument markdown)
+    private static FlowDocument Render(MarkdownDocument markdown, bool removeLegacyDividerBlank = true)
     {
         var document = new FlowDocument { FontFamily=new FontFamily("Segoe UI, Microsoft YaHei UI"), FontSize=14,
             Foreground=new SolidColorBrush(Color.FromRgb(38,38,38)), PagePadding=new Thickness(0),
             ColumnWidth=double.PositiveInfinity };
-        document.Resources.Add(typeof(Paragraph), NoteLists.TaskParagraphStyle);
-        foreach (var block in markdown) document.Blocks.Add(RenderBlock(block));
+        document.Resources.Add(typeof(Paragraph), NoteLists.ParagraphStyle);
+        RenderBlocks(markdown, document.Blocks, removeLegacyDividerBlank);
         if (document.Blocks.Count == 0) document.Blocks.Add(Paragraph(null));
         NoteLists.Normalize(document);
         return document;
+    }
+
+    private static void RenderBlocks(ContainerBlock source, BlockCollection target, bool removeLegacyDividerBlank)
+    {
+        foreach (var block in source) target.Add(RenderBlock(block, removeLegacyDividerBlank));
+        // Older versions stored the empty paragraph after a terminal divider as <br>.
+        if (removeLegacyDividerBlank && target.LastBlock is Paragraph { PreviousBlock: { } previous } paragraph && IsDivider(previous) &&
+            source[^1] is HtmlBlock html && html.Lines.ToString().Trim() == "<br>")
+            target.Remove(paragraph);
     }
 
     internal static object FormatOf(Paragraph paragraph) => paragraph.GetValue(ParagraphFormatProperty);
@@ -133,7 +145,7 @@ public static class MarkdownView
     {
         Height = 1, Background = new SolidColorBrush(Color.FromArgb(45, 0, 0, 0)),
         IsHitTestVisible = false
-    }) { Tag = BlockStyle.Divider, Margin = new Thickness(0, 8, 0, 8) };
+    }) { Tag = BlockStyle.Divider, Margin = new Thickness(0, 4, 0, 3) };
 
     internal static InlineUIContainer TaskMarker(bool isChecked) => new(new CheckBox
     {
@@ -143,7 +155,7 @@ public static class MarkdownView
         ToolTip = "标记待办状态", VerticalAlignment = VerticalAlignment.Center
     }) { BaselineAlignment = BaselineAlignment.Center };
 
-    private static System.Windows.Documents.Block RenderBlock(Markdig.Syntax.Block block)
+    private static System.Windows.Documents.Block RenderBlock(Markdig.Syntax.Block block, bool removeLegacyDividerBlank)
     {
         switch (block)
         {
@@ -158,7 +170,7 @@ public static class MarkdownView
                 return codeParagraph;
             case QuoteBlock quote:
                 var section = Quote();
-                foreach (var child in quote) section.Blocks.Add(RenderBlock(child));
+                RenderBlocks(quote, section.Blocks, removeLegacyDividerBlank);
                 return section;
             case ListBlock list:
                 var items = NoteLists.Create(list.IsOrdered ? NoteLists.Kind.Numbers : NoteLists.Kind.Bullets);
@@ -166,7 +178,7 @@ public static class MarkdownView
                 foreach (ListItemBlock item in list)
                 {
                     var row = new ListItem();
-                    foreach (var child in item) row.Blocks.Add(RenderBlock(child));
+                    foreach (var child in item) row.Blocks.Add(RenderBlock(child, removeLegacyDividerBlank));
                     items.ListItems.Add(row);
                 }
                 return items;
@@ -180,7 +192,7 @@ public static class MarkdownView
                     foreach (Markdig.Extensions.Tables.TableCell cell in row)
                     {
                         var column = new System.Windows.Documents.TableCell { Padding=new Thickness(5), BorderBrush=Brushes.Gray, BorderThickness=new Thickness(.5), FontWeight=row.IsHeader ? FontWeights.SemiBold : FontWeights.Normal };
-                        foreach (var child in cell) column.Blocks.Add(RenderBlock(child));
+                        foreach (var child in cell) column.Blocks.Add(RenderBlock(child, removeLegacyDividerBlank));
                         line.Cells.Add(column);
                     }
                 }

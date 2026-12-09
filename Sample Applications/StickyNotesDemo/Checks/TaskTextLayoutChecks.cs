@@ -20,7 +20,7 @@ internal static partial class Checks
             {
                 if (label.Length == 0)
                 {
-                    note.Key(Key.D9, FormatShortcut);
+                    note.ToggleFormat("待办");
                     if (completed) FormatToggle(TaskCheckbox(note.Row(0))).Toggle();
                 }
                 var original = note.Markdown;
@@ -36,7 +36,7 @@ internal static partial class Checks
 
                 note.Key(Key.Z, ModifierKeys.Control);
                 Assert(note.Markdown == original, "undo at a task start restores text and completion state");
-                note.Key(Key.Z, FormatShortcut);
+                note.Key(Key.Z, ControlShift);
                 Assert(note.Markdown == expected, "redo at a task start preserves a valid task");
             }
             finally { note.Window.DisposeWindow(); }

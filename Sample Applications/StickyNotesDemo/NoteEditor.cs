@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -18,6 +19,16 @@ internal sealed partial class NoteEditor : RichTextBox
 {
     private const string Backtick = "\u0060";
     private const string FormattedNoteClipboard = "StickIt.Markdown";
+    private const uint ChineseImeToggle = 0x10; // IME_CHOTKEY_IME_NONIME_TOGGLE
+    private const int SimplifiedChinese = 0x0804;
+    private const uint HotkeyControl = 0x0002;
+    private const uint HotkeyRight = 0x4000;
+    private const uint HotkeyLeft = 0x8000;
+
+    [DllImport("user32.dll")] private static extern IntPtr GetKeyboardLayout(uint thread);
+    [DllImport("imm32.dll")] private static extern bool ImmIsIME(IntPtr layout);
+    [DllImport("imm32.dll")] private static extern bool ImmGetHotKey(uint id, out uint modifiers, out uint key, out IntPtr layout);
+
     internal static readonly DependencyProperty HideOverflowScrollbarProperty =
         DependencyProperty.Register("HideOverflowScrollbar", typeof(bool), typeof(NoteEditor));
     private static readonly ResourceDictionary TaskStyles = new()
@@ -44,8 +55,7 @@ internal sealed partial class NoteEditor : RichTextBox
         IsReadOnly = true;
         IsDocumentEnabled = true;
         AcceptsTab = true;
-        // RichTextBox binds Ctrl+Space to ResetFormat. Leave the IME toggle
-        // unhandled instead of changing formatting when it reaches the editor.
+        // Keep WPF's ResetFormat binding out of the Ctrl+Space input path.
         InputBindings.Add(new KeyBinding(ApplicationCommands.NotACommand, Key.Space, ModifierKeys.Control));
         Padding = new Thickness(0);
         BorderThickness = new Thickness(0);
@@ -75,6 +85,11 @@ internal sealed partial class NoteEditor : RichTextBox
             typingPending = false;
             if (changeDepth != 0) return;
             if (e.UndoAction is UndoAction.Undo or UndoAction.Redo) NoteLists.RefreshTaskStyles(Document);
+            else if (OrphanedFolds().Any())
+            {
+                Change(RestoreOrphanedFolds, preserveSelection: true);
+                return;
+            }
             DocumentEdited?.Invoke();
             QueueMarkdownInput(e);
         };
@@ -89,8 +104,42 @@ internal sealed partial class NoteEditor : RichTextBox
     }
 
     internal event Action DocumentEdited;
-    internal string PlainText => plainText ??= new TextRange(Document.ContentStart, Document.ContentEnd).Text.TrimEnd('\r', '\n');
+    internal string PlainText
+    {
+        get
+        {
+            if (plainText != null) return plainText;
+            var document = CompleteDocument;
+            return plainText = new TextRange(document.ContentStart, document.ContentEnd).Text.TrimEnd('\r', '\n');
+        }
+    }
     internal string Markdown => MarkdownWriter.Write(Document);
+
+    private bool HandleChineseImeToggle(KeyEventArgs e)
+    {
+        if (!IsKeyboardFocused || !InputMethod.GetIsInputMethodEnabled(this)) return false;
+
+        var layout = GetKeyboardLayout(0);
+        if ((layout.ToInt64() & 0xffff) != SimplifiedChinese || !ImmIsIME(layout) ||
+            !ImmGetHotKey(ChineseImeToggle, out var modifiers, out var key, out _) ||
+            key != KeyInterop.VirtualKeyFromKey(Key.Space) ||
+            (modifiers & ~(HotkeyLeft | HotkeyRight)) != HotkeyControl)
+            return false;
+
+        var side = modifiers & (HotkeyLeft | HotkeyRight);
+        if ((side == HotkeyLeft && !e.KeyboardDevice.IsKeyDown(Key.LeftCtrl)) ||
+            (side == HotkeyRight && !e.KeyboardDevice.IsKeyDown(Key.RightCtrl)))
+            return false;
+
+        // Microsoft Pinyin can leave the registered IMM hotkey unhandled in
+        // WPF's TSF path. Toggle the focused input context before translation.
+        if (!e.IsRepeat)
+        {
+            var input = InputMethod.Current;
+            input.ImeState = input.ImeState == InputMethodState.On ? InputMethodState.Off : InputMethodState.On;
+        }
+        return true;
+    }
 
     protected override void OnSelectionChanged(RoutedEventArgs e)
     {
@@ -156,20 +205,21 @@ internal sealed partial class NoteEditor : RichTextBox
             return;
 
         var caret = CaretPosition;
+        var textStart = NoteLists.TextStart(paragraph);
+        if (ReadHeadingMarker(paragraph, textStart) is { } heading && WasInserted(e, heading.Space, heading.End))
+        {
+            ApplyAfterInput(textStart, heading.End, (marker, atTrigger) =>
+                ApplyBlockShortcut(paragraph, marker, atTrigger, () => SetParagraphHeading([paragraph], heading.Level)));
+            return;
+        }
+
         var beforeTrigger = caret.GetNextInsertionPosition(LogicalDirection.Backward);
         if (beforeTrigger?.Paragraph != paragraph) return;
         var input = new TextRange(beforeTrigger, caret).Text;
         if (input == "\u3000") input = " ";
         if (input is not (" " or Backtick)) return;
 
-        var triggerStart = Document.ContentStart.GetOffsetToPosition(beforeTrigger);
-        var triggerEnd = Document.ContentStart.GetOffsetToPosition(caret);
-        if (!e.Changes.Any(change => change.AddedLength > 0 &&
-                change.Offset <= triggerStart && change.Offset + change.AddedLength >= triggerEnd))
-            return;
-
-        var textStart = NoteLists.TextStart(paragraph);
-        if (beforeTrigger.CompareTo(textStart) < 0) return;
+        if (!WasInserted(e, beforeTrigger, caret) || beforeTrigger.CompareTo(textStart) < 0) return;
         var prefix = NoteLists.InlineText(textStart, beforeTrigger);
         if (input == " " && QueueBlockShortcut(paragraph, prefix, caret)) return;
         var candidate = input == Backtick ? prefix + input : prefix;
@@ -203,9 +253,7 @@ internal sealed partial class NoteEditor : RichTextBox
     private bool QueueBlockShortcut(Paragraph paragraph, string prefix, TextPointer end)
     {
         Action format;
-        if (prefix.Length is >= 1 and <= 6 && prefix.All(character => character == '#'))
-            format = () => SetParagraphHeading([paragraph], prefix.Length);
-        else if (prefix is "-" or "*" or "+")
+        if (prefix is "-" or "*" or "+")
             format = () => ApplyList([paragraph], NoteLists.Kind.Bullets);
         else if (prefix.Length is >= 2 and <= 10 && prefix[^1] is '.' or ')' &&
                  prefix[..^1].All(char.IsAsciiDigit) && int.TryParse(prefix[..^1], out var start) && start > 0)
@@ -219,20 +267,44 @@ internal sealed partial class NoteEditor : RichTextBox
         else if (prefix == ">")
             format = () => WrapQuote(paragraph);
         else if (prefix == "---" && CanInsertDivider(paragraph))
-            format = () => InsertDividerBefore(paragraph);
+            format = () => CaretPosition = ReplaceDividerMarker(paragraph);
         else if (prefix == Backtick + Backtick + Backtick)
             format = () => SetCodeBlock(paragraph, "");
         else return false;
 
-        ApplyAfterInput(NoteLists.TextStart(paragraph), end, (marker, atTrigger) =>
-        {
-            marker.Text = "";
-            var selection = atTrigger ? null : SaveSelection();
-            format();
-            if (selection == null) CaretPosition = NoteLists.TextStart(paragraph);
-            else RestoreSelection(selection);
-        });
+        ApplyAfterInput(NoteLists.TextStart(paragraph), end, (marker, atTrigger) => ApplyBlockShortcut(paragraph, marker, atTrigger, format));
         return true;
+    }
+
+    private bool WasInserted(TextChangedEventArgs e, TextPointer start, TextPointer end)
+    {
+        var first = Document.ContentStart.GetOffsetToPosition(start);
+        var last = Document.ContentStart.GetOffsetToPosition(end);
+        return e.Changes.Any(change => change.AddedLength > 0 && change.Offset <= first && change.Offset + change.AddedLength >= last);
+    }
+
+    private static (TextPointer Space, TextPointer End, int Level)? ReadHeadingMarker(Paragraph paragraph, TextPointer start)
+    {
+        var point = start;
+        for (var level = 0; level <= 6; level++)
+        {
+            var next = point.GetNextInsertionPosition(LogicalDirection.Forward);
+            if (next == null || next.CompareTo(paragraph.ContentEnd) > 0) return null;
+            var character = new TextRange(point, next).Text;
+            if (level > 0 && character is " " or "\u3000") return (point, next, level);
+            if (character != "#") return null;
+            point = next;
+        }
+        return null;
+    }
+
+    private void ApplyBlockShortcut(Paragraph paragraph, TextRange marker, bool caretAtMarker, Action format)
+    {
+        marker.Text = "";
+        var selection = caretAtMarker ? null : SaveSelection();
+        format();
+        if (selection != null) RestoreSelection(selection);
+        else if (IsAttached(paragraph)) CaretPosition = NoteLists.TextStart(paragraph);
     }
 
     private void ApplyAfterInput(TextPointer start, TextPointer end, Action<TextRange, bool> apply)
@@ -298,7 +370,14 @@ internal sealed partial class NoteEditor : RichTextBox
         var plainText = e.FormatToApply == DataFormats.UnicodeText || e.FormatToApply == DataFormats.Text;
         var fragment = ReadFormattedPaste(text, allowIndentedCode: plainText);
         if (fragment == null) return;
-        Change(() => InsertFragment(fragment));
+        if (Selection.IsEmpty && CaretPosition.Paragraph is { } paragraph && FormatOf(paragraph) is not CodeBlockInfo &&
+            CaretPosition.CompareTo(NoteLists.TextStart(paragraph)) == 0 && !NoteLists.IsEmpty(paragraph) &&
+            fragment.Blocks.Count == 1 && fragment.Blocks.FirstBlock is Paragraph heading &&
+            HeadingLevel(heading) is var level && level > 0 && NoteLists.IsEmpty(heading) &&
+            text.All(character => character is '#' or ' ' or '\t'))
+            Change(() => SetParagraphHeading([paragraph], level), preserveSelection: true);
+        else
+            Change(() => InsertFragment(fragment));
         e.CancelCommand();
     }
 
@@ -357,16 +436,7 @@ internal sealed partial class NoteEditor : RichTextBox
             last = block;
         }
         if (replace) blocks.Remove(paragraph);
-        if (IsDivider(last))
-        {
-            if (last.NextBlock is not Paragraph next)
-            {
-                next = new Paragraph();
-                blocks.InsertAfter(last, next);
-            }
-            CaretPosition = NoteLists.TextStart(next);
-        }
-        else CaretPosition = last.ContentEnd.GetInsertionPosition(LogicalDirection.Backward);
+        CaretPosition = IsDivider(last) ? last.ElementEnd : last.ContentEnd.GetInsertionPosition(LogicalDirection.Backward);
     }
 
     private void InsertInlines(Paragraph source, TextPointer caret)
@@ -408,7 +478,7 @@ internal sealed partial class NoteEditor : RichTextBox
         return point;
     }
 
-    private void Change(Action action, bool preserveSelection = false)
+    private void Change(Action action, bool preserveSelection = false, bool notifyEdited = true)
     {
         var selection = preserveSelection ? SaveSelection() : null;
         BeginChange();
@@ -419,6 +489,7 @@ internal sealed partial class NoteEditor : RichTextBox
             if (changeDepth == 1)
             {
                 selection ??= SaveSelection();
+                RestoreOrphanedFolds();
                 NoteLists.Normalize(Document);
             }
             if (selection != null) RestoreSelection(selection);
@@ -428,6 +499,6 @@ internal sealed partial class NoteEditor : RichTextBox
             EndChange();
             changeDepth--;
         }
-        if (changeDepth == 0) DocumentEdited?.Invoke();
+        if (changeDepth == 0 && notifyEdited) DocumentEdited?.Invoke();
     }
 }

@@ -2,6 +2,7 @@ using System;
 using System.ComponentModel;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows;
@@ -29,6 +30,8 @@ internal static partial class Checks
     private static extern IntPtr WindowFromPoint(DesktopIntegration.Point point);
     [DllImport("user32.dll", EntryPoint = "SendMessageW")]
     private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")]
+    private static extern IntPtr SetActiveWindow(IntPtr window);
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool GetUserObjectInformationW(IntPtr handle, int index, out int value, int size, out int needed);
 
@@ -454,6 +457,7 @@ internal static partial class Checks
             finally { fresh.DisposeWindow(); }
 
             TestAdjustableHeight(library, store, Settle);
+            TestFoldedHeight(Settle);
         }
         finally
         {
@@ -478,22 +482,7 @@ internal static partial class Checks
             var display = Display();
             int Hit(int x, int y) => SendMessage(handle, 0x0084, IntPtr.Zero,
                 new IntPtr(((long)(ushort)y << 16) | (ushort)x)).ToInt32();
-            void Resize(int edge, int height)
-            {
-                var bounds = Display().Bounds;
-                if (edge == 3) bounds.Top = bounds.Bottom - height;
-                else bounds.Bottom = bounds.Top + height;
-                var proposed = Marshal.AllocHGlobal(Marshal.SizeOf<DesktopIntegration.Rect>());
-                try
-                {
-                    Marshal.StructureToPtr(bounds, proposed, false);
-                    SendMessage(handle, 0x0214, new IntPtr(edge), proposed);
-                    DesktopIntegration.SetNoteBounds(handle, Marshal.PtrToStructure<DesktopIntegration.Rect>(proposed));
-                    SendMessage(handle, 0x0232, IntPtr.Zero, IntPtr.Zero);
-                }
-                finally { Marshal.FreeHGlobal(proposed); }
-                settle();
-            }
+            void Resize(int edge, int height) => DragNoteHeight(handle, edge, height, settle);
 
             var center = (display.Bounds.Left + display.Bounds.Right) / 2;
             var inset = (int)Math.Ceiling(2 * display.Scale);
@@ -599,5 +588,124 @@ internal static partial class Checks
                 "the context menu clears the compact height and fits the text again");
         }
         finally { note.DisposeWindow(); }
+    }
+
+    private static void TestFoldedHeight(Action settle)
+    {
+        const string shortMarkdown = "# 标题\n\n正文";
+        var shortNote = new Window2(new NoteData { Markdown = shortMarkdown });
+        var other = new Window { ShowActivated = false, ShowInTaskbar = false, Width = 220, Height = 100 };
+        try
+        {
+            shortNote.Open(edit: true, activate: false);
+            var handle = new WindowInteropHelper(shortNote).Handle;
+            SetActiveWindow(handle);
+            other.Show();
+            SetActiveWindow(new WindowInteropHelper(other).Handle);
+            settle();
+            var editor = Find<NoteEditor>(shortNote);
+            Assert(!shortNote.IsActive && editor.IsReadOnly, "leaving an active editor returns the note to reading mode");
+            var originalViewport = editor.ViewportHeight;
+            var arrows = (Canvas)typeof(Window2).GetField("headingArrows", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(shortNote);
+            void ClickArrow()
+            {
+                ((Button)arrows.Children[0]).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                settle();
+            }
+
+            const int clientLeftButtonDown = (0x0201 << 16) | 1;
+            SendMessage(handle, 0x0021, handle, new IntPtr(clientLeftButtonDown)); // WM_MOUSEACTIVATE
+            SetActiveWindow(handle);
+            settle();
+            ClickArrow();
+            var foldedViewport = editor.ViewportHeight;
+            Assert(shortNote.IsActive && editor.IsReadOnly && shortNote.Data.Markdown == shortMarkdown,
+                "a mouse-activated heading arrow folds in reading mode and preserves the saved text");
+            Assert(foldedViewport < originalViewport && editor.ExtentHeight <= foldedViewport + .02,
+                "a short automatic note contracts to its visible heading");
+            ClickArrow();
+            Assert(editor.IsReadOnly && editor.ViewportHeight == originalViewport, "unfolding in reading mode restores the original height");
+            ClickArrow();
+            var title = ((Paragraph)editor.Document.Blocks.FirstBlock).Inlines.OfType<Run>().First();
+            editor.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+                { RoutedEvent = UIElement.PreviewMouseLeftButtonDownEvent, Source = title });
+            settle();
+            Assert(editor.ViewportHeight == foldedViewport && !editor.IsReadOnly,
+                "clicking note text still enters editing and keeps the folded paper height");
+            ClickArrow();
+            Assert(editor.ViewportHeight == originalViewport && !editor.IsReadOnly,
+                "unfolding in editing mode restores the original automatic height");
+        }
+        finally
+        {
+            other.Close();
+            shortNote.DisposeWindow();
+        }
+
+        var markdown = "# 上节\n\n" + string.Join("\n\n", Enumerable.Repeat("正文", 15)) + "\n\n# 下节\n\n正文\n\n结尾";
+        var data = new NoteData { Markdown = markdown, CompactHeight = 280 };
+        var note = new Window2(data);
+        try
+        {
+            note.SetTextScale(new ScaleTransform(1.2, 1.2));
+            note.Open(activate: false);
+            settle();
+            var editor = Find<NoteEditor>(note);
+            var heading = (Paragraph)editor.Document.Blocks.FirstBlock;
+            var readingViewport = editor.ViewportHeight;
+            editor.ToggleHeadingFold(heading);
+            settle();
+            Assert(editor.ViewportHeight < readingViewport && editor.ExtentHeight <= editor.ViewportHeight + .02 && data.CompactHeight == 280,
+                "folding reduces unused space in compact reading without overwriting the dragged height");
+            editor.ToggleHeadingFold(heading);
+            settle();
+            Assert(editor.ViewportHeight == readingViewport, "unfolding in reading restores the saved compact viewport");
+
+            Invoke(note, "BeginEditing");
+            settle();
+            var handle = new WindowInteropHelper(note).Handle;
+            var display = DesktopIntegration.GetNoteDisplay(handle);
+            int Height()
+            {
+                var bounds = DesktopIntegration.GetNoteDisplay(handle).Bounds;
+                return bounds.Bottom - bounds.Top;
+            }
+            var compact = display.WindowHeight(105, minimumPaperHeight: 0);
+            DragNoteHeight(handle, 6, compact, settle);
+            editor.ToggleHeadingFold(heading);
+            settle();
+            var extentBefore = editor.ExtentHeight;
+            var heightBefore = Height();
+            var row = (Paragraph)editor.Document.Blocks.LastBlock;
+            row.Inlines.Add(new LineBreak());
+            row.Inlines.Add(new Run("续写"));
+            settle();
+            var growth = Height() - heightBefore;
+            Assert(heightBefore == compact && growth > 0 && Math.Abs(growth - (editor.ExtentHeight - extentBefore) * 1.2 * display.Scale) <= 1.01,
+                "typing after folding still grows a manually shortened editor at 120 percent scale");
+            var editedHeight = Height();
+            editor.ToggleHeadingFold(heading);
+            settle();
+            Assert(Height() == editedHeight && data.CompactHeight == display.PaperHeight(compact),
+                "unfolding preserves the growth from new text and the original reading preference");
+        }
+        finally { note.DisposeWindow(); }
+    }
+
+    private static void DragNoteHeight(IntPtr handle, int edge, int height, Action settle)
+    {
+        var bounds = DesktopIntegration.GetNoteDisplay(handle).Bounds;
+        if (edge == 3) bounds.Top = bounds.Bottom - height;
+        else bounds.Bottom = bounds.Top + height;
+        var proposed = Marshal.AllocHGlobal(Marshal.SizeOf<DesktopIntegration.Rect>());
+        try
+        {
+            Marshal.StructureToPtr(bounds, proposed, false);
+            SendMessage(handle, 0x0214, new IntPtr(edge), proposed);
+            DesktopIntegration.SetNoteBounds(handle, Marshal.PtrToStructure<DesktopIntegration.Rect>(proposed));
+            SendMessage(handle, 0x0232, IntPtr.Zero, IntPtr.Zero);
+        }
+        finally { Marshal.FreeHGlobal(proposed); }
+        settle();
     }
 }

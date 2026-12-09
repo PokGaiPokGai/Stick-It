@@ -1,6 +1,7 @@
 using System;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
@@ -21,6 +22,8 @@ public sealed class Window2 : Window
 {
     private const double FormatButtonWidth = 32;
     private const double ResizeBorder = 5;
+    private const double HeadingArrowWidth = 12;
+    private const double HeadingArrowHeight = 20;
     private static readonly ResourceDictionary FormattingToolbarStyles = new()
     {
         Source = new Uri("pack://application:,,,/Stick It;component/Assets/FormattingToolbar.xaml")
@@ -32,6 +35,7 @@ public sealed class Window2 : Window
     public event Action DeleteRequested;
     private readonly NoteEditor editor;
     private readonly Grid body = new();
+    private readonly Canvas headingArrows = new();
     private readonly Border paper;
     private readonly NoteChrome chrome;
     private readonly ScrollViewer footer;
@@ -42,9 +46,10 @@ public sealed class Window2 : Window
     private bool fittingHeight;
     private bool draggingNote;
     private int? heightBeforeVerticalResize;
-    private double? contentHeightAtCompactResize;
+    private (double ContentAtResize, double LastContent, FoldedSection[] Folds)? compactEditHeight;
     private bool disposing;
     private bool editing;
+    private bool headingArrowsDirty = true;
     private bool resumeEditingOnActivation;
     private int readingWheelDelta;
     internal bool MousePassthrough { get; private set; }
@@ -89,7 +94,7 @@ public sealed class Window2 : Window
         {
             Data.ManualMinimumHeight = null;
             Data.CompactHeight = null;
-            contentHeightAtCompactResize = null;
+            compactEditHeight = null;
             QueueHeightFit();
             Changed?.Invoke();
         };
@@ -98,7 +103,7 @@ public sealed class Window2 : Window
         editor = new NoteEditor(data.Markdown) { ContextMenu = context };
         body.Children.Add(editor);
         footer = CreateFormattingToolbar();
-        paper.Child = body;
+        paper.Child = new Grid { Children = { body, headingArrows } };
         chrome = new NoteChrome(paper, header, footer) { Background = PaperBrush, ContextMenu = context };
         Content = chrome;
         editor.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, e) =>
@@ -110,9 +115,11 @@ public sealed class Window2 : Window
         UpdatePlaceholder();
         editor.DocumentEdited += () =>
         {
+            headingArrowsDirty = true;
             SaveDocumentChanges();
             QueueFormattingRefresh();
         };
+        headingArrows.LayoutUpdated += (_, _) => LayoutHeadingArrows();
         editor.SelectionChanged += (_, _) => QueueFormattingRefresh();
         editor.GotKeyboardFocus += (_, _) => QueueFormattingRefresh();
         // Navigation can clear typing marks after SelectionChanged, even if
@@ -184,6 +191,8 @@ public sealed class Window2 : Window
 
     private IntPtr NoteWindowMessage(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
+        // Let the click choose whether to edit instead of resuming before it arrives.
+        if (message == 0x0021) resumeEditingOnActivation = false; // WM_MOUSEACTIVATE
         if (message == 0x0047 && IsVisible && !disposing && pinRepair == null && !DesktopIntegration.IsTopmost(hwnd)) // WM_WINDOWPOSCHANGED
         {
             // WPF updates WindowState after this message during a native restore.
@@ -264,10 +273,11 @@ public sealed class Window2 : Window
         if (height == startHeight) return;
         var contentHeight = ContentPaperHeight;
         var paperHeight = display.PaperHeight(height);
-        var compact = height < display.WindowHeight(contentHeight);
+        var folds = editor.FoldedSections.ToArray();
+        var compact = height < FitVisibleContent(display, contentHeight, folds.Length != 0);
         Data.CompactHeight = compact ? paperHeight : null;
         Data.ManualMinimumHeight = compact ? null : paperHeight;
-        contentHeightAtCompactResize = editing && compact ? contentHeight : null;
+        compactEditHeight = editing && compact ? (contentHeight, contentHeight, folds) : null;
         Data.Top = Top + display.BarPixels / display.Scale;
         if (editing && compact)
         {
@@ -317,7 +327,59 @@ public sealed class Window2 : Window
 
     public Brush PaperBrush => (Brush)new BrushConverter().ConvertFromString(Data.Color);
     public string PlainText => editor.PlainText;
-    internal FlowDocument CreatePreview() => NotePreview.Create(editor.Document);
+    internal FlowDocument CreatePreview() => NotePreview.Create(editor.CompleteDocument);
+
+    private void LayoutHeadingArrows()
+    {
+        if (!IsVisible || !editor.IsMeasureValid) return;
+        if (headingArrowsDirty)
+        {
+            headingArrowsDirty = false;
+            headingArrows.Children.Clear();
+            foreach (var heading in editor.FoldableHeadings)
+            {
+                var folded = NoteEditor.IsHeadingFolded(heading);
+                var button = new Button
+                {
+                    Content = new System.Windows.Shapes.Path
+                    {
+                        Data = Geometry.Parse(folded ? "M0,0 L8,5 L0,10 Z" : "M0,0 L10,0 L5,8 Z"),
+                        Fill = new SolidColorBrush(Color.FromRgb(147, 147, 147))
+                    },
+                    ToolTip = folded ? "展开本节" : "收起本节", Tag = heading,
+                    Width = HeadingArrowWidth, Height = HeadingArrowHeight, Focusable = false,
+                    Background = Brushes.Transparent, BorderThickness = new Thickness(0), Template = FlatButtonTemplate()
+                };
+                System.Windows.Automation.AutomationProperties.SetName(button, (string)button.ToolTip);
+                button.Click += (_, _) =>
+                {
+                    editor.ToggleHeadingFold(heading);
+                    headingArrowsDirty = true;
+                    headingArrows.InvalidateArrange();
+                    QueueHeightFit();
+                };
+                Canvas.SetLeft(button, -HeadingArrowWidth);
+                headingArrows.Children.Add(button);
+            }
+        }
+
+        foreach (Button button in headingArrows.Children)
+        {
+            var point = NoteLists.TextStart((Paragraph)button.Tag);
+            var bounds = point.HasValidLayout ? point.GetCharacterRect(LogicalDirection.Forward) : Rect.Empty;
+            if (bounds.IsEmpty)
+            {
+                button.Visibility = Visibility.Collapsed;
+                continue;
+            }
+            var center = editor.TranslatePoint(new Point(0, bounds.Top + bounds.Height / 2), headingArrows).Y;
+            var viewportHeight = headingArrows.ActualHeight;
+            var lastTop = viewportHeight - HeadingArrowHeight;
+            var visible = center >= 0 && center < viewportHeight && lastTop >= 0;
+            button.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+            if (visible) Canvas.SetTop(button, Math.Clamp(center - HeadingArrowHeight / 2, 0, lastTop));
+        }
+    }
 
     private void SaveDocumentChanges()
     {
@@ -380,14 +442,14 @@ public sealed class Window2 : Window
             toolbar.Children.Add(button);
         }
 
-        Add("H", "标题 / 正文（Ctrl+Alt+1–6 / Ctrl+Alt+0）", state => state.Heading, editor.ToggleHeading);
-        Add("B", "粗体（Ctrl+B）", state => state.Bold, () => editor.ToggleMark(InlineStyle.Bold), InlineStyle.Bold);
-        Add("I", "斜体（Ctrl+I）", state => state.Italic, () => editor.ToggleMark(InlineStyle.Italic), InlineStyle.Italic);
-        Add("U", "下划线（Ctrl+U）", state => state.Underline, () => editor.ToggleMark(InlineStyle.Underline), InlineStyle.Underline);
-        Add("S", "删除线（Ctrl+Shift+X）", state => state.Strike, () => editor.ToggleMark(InlineStyle.Strike), InlineStyle.Strike);
-        Add("•≡", "项目符号列表（Ctrl+Shift+8）", state => state.Bullets, () => editor.ToggleList(false));
-        Add("1.", "编号列表（Ctrl+Shift+7）", state => state.Numbers, () => editor.ToggleList(true));
-        Add("☑", "待办事项（Ctrl+Shift+9）", state => state.Tasks, editor.ToggleTask);
+        Add("H", "标题 / 正文", state => state.Heading, editor.ToggleHeading);
+        Add("B", "粗体", state => state.Bold, () => editor.ToggleMark(InlineStyle.Bold), InlineStyle.Bold);
+        Add("I", "斜体", state => state.Italic, () => editor.ToggleMark(InlineStyle.Italic), InlineStyle.Italic);
+        Add("U", "下划线", state => state.Underline, () => editor.ToggleMark(InlineStyle.Underline), InlineStyle.Underline);
+        Add("S", "删除线", state => state.Strike, () => editor.ToggleMark(InlineStyle.Strike), InlineStyle.Strike);
+        Add("•≡", "项目符号列表", state => state.Bullets, () => editor.ToggleList(false));
+        Add("1.", "编号列表", state => state.Numbers, () => editor.ToggleList(true));
+        Add("☑", "待办事项", state => state.Tasks, editor.ToggleTask);
         Add("</>", "行内代码", state => state.Code, () => editor.ToggleMark(InlineStyle.Code));
         return scroller;
     }
@@ -460,19 +522,27 @@ public sealed class Window2 : Window
     private double MinimumDraggedPaperHeight =>
         2 * editor.Document.FontFamily.LineSpacing * editor.Document.FontSize * TextScale + VerticalPadding;
 
+    private int FitVisibleContent(DesktopIntegration.NoteDisplay display, double contentHeight, bool folded,
+        double? reservedHeight = null)
+        => folded ? display.WindowHeight(contentHeight, reservedHeight, MinimumDraggedPaperHeight)
+            : display.WindowHeight(contentHeight, reservedHeight);
+
     internal int HeightForContent(DesktopIntegration.NoteDisplay display, double contentHeight)
+        => HeightsForContent(display, contentHeight, editor.FoldedSections.Any()).Window;
+
+    private (int Window, int Reading) HeightsForContent(DesktopIntegration.NoteDisplay display, double contentHeight, bool folded)
     {
-        if (Data.CompactHeight is double compactHeight)
-        {
-            if (!editing) return display.WindowHeight(0, compactHeight, MinimumDraggedPaperHeight);
-            if (contentHeightAtCompactResize is double originalContentHeight)
-            {
-                // Only the additional lines grow the viewport after a manual shrink.
-                var growth = Math.Max(0, contentHeight - originalContentHeight);
-                return display.WindowHeight(growth > 0 ? compactHeight + growth : 0, compactHeight, MinimumDraggedPaperHeight);
-            }
-        }
-        return display.WindowHeight(contentHeight, Data.ManualMinimumHeight);
+        var fitted = FitVisibleContent(display, contentHeight, folded, Data.ManualMinimumHeight);
+        if (Data.CompactHeight is not double compactHeight) return (fitted, fitted);
+
+        var reading = display.WindowHeight(0, compactHeight, MinimumDraggedPaperHeight);
+        if (folded) reading = Math.Min(reading, fitted);
+        if (!editing) return (reading, reading);
+        if (compactEditHeight is not { } resize) return (fitted, reading);
+
+        var growth = Math.Max(0, contentHeight - resize.ContentAtResize);
+        var window = display.WindowHeight(growth > 0 ? compactHeight + growth : 0, compactHeight, MinimumDraggedPaperHeight);
+        return (folded ? Math.Min(window, fitted) : window, reading);
     }
 
     private void QueueHeightFit()
@@ -496,15 +566,22 @@ public sealed class Window2 : Window
             var display = DesktopIntegration.GetNoteDisplay(handle, HeightLimitPercent);
             chrome.SetSlotHeight(display.BarPixels / display.Scale);
             var contentHeight = opening ? MeasurePaperHeight(display.Width, display.AvailablePaperHeight) : ContentPaperHeight;
+            var folds = editor.FoldedSections.ToArray();
+            if (compactEditHeight is { } resize)
+            {
+                // Fold changes affect the visible height without adding or removing text.
+                var baseline = folds.SequenceEqual(resize.Folds) ? resize.ContentAtResize
+                    : resize.ContentAtResize + contentHeight - resize.LastContent;
+                compactEditHeight = (baseline, contentHeight, folds);
+            }
             var preferredTop = display.Bounds.Top + (int)Math.Round((Data.Top - Top) * display.Scale);
-            var height = HeightForContent(display, contentHeight);
+            var (height, reading) = HeightsForContent(display, contentHeight, folds.Length != 0);
             var fitted = display.FitWindow(height, preferredTop);
             if (opening) fitted = DesktopIntegration.VisibleBounds(fitted, display.Work);
             editor.SetValue(NoteEditor.HideOverflowScrollbarProperty,
                 height < display.MaximumWindowHeight || contentHeight < display.AvailablePaperHeight);
             if (!fitted.Equals(display.Bounds)) DesktopIntegration.SetNoteBounds(handle, fitted);
-            var readingHeight = display.PaperHeight(Data.CompactHeight is double compactHeight
-                ? display.WindowHeight(0, compactHeight, MinimumDraggedPaperHeight) : height);
+            var readingHeight = display.PaperHeight(reading);
             if (Data.Height != readingHeight) { Data.Height = readingHeight; Changed?.Invoke(); }
         }
         finally { fittingHeight = false; }
@@ -537,7 +614,7 @@ public sealed class Window2 : Window
         resumeEditingOnActivation=false;
         if (editing == value && animate) return;
         editing = value;
-        contentHeightAtCompactResize = null;
+        compactEditHeight = null;
         editor.IsReadOnly = !value;
         if (value) editor.ClearValue(ContextMenuProperty);
         else editor.ContextMenu = chrome.ContextMenu;

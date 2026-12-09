@@ -75,8 +75,34 @@ internal static partial class Checks
         note.DisposeWindow();
     }
 
+    private static void TestDisabledFormattingShortcuts()
+    {
+        var note = new EditorSession("正文");
+        try
+        {
+            note.Select(note.Body(), note.Body());
+            var selected = note.Editor.Selection.Text;
+            void Check(Key[] keys, ModifierKeys modifiers)
+            {
+                foreach (var key in keys)
+                {
+                    note.Key(key, modifiers);
+                    Assert(note.Markdown == "正文" && note.Editor.Selection.Text == selected && !note.Editor.CanUndo,
+                        $"{modifiers}+{key} leaves the selected text and formatting intact");
+                }
+            }
+
+            Check([Key.B, Key.I, Key.U, Key.E, Key.J, Key.L, Key.R, Key.T, Key.OemOpenBrackets,
+                Key.OemCloseBrackets, Key.OemPlus, Key.D1, Key.D2, Key.D5], ModifierKeys.Control);
+            Check([Key.X, Key.D7, Key.D8, Key.D9, Key.L, Key.N, Key.R, Key.T, Key.OemPlus], ControlShift);
+            Check([Key.D0, Key.D1, Key.D2, Key.D3, Key.D4, Key.D5, Key.D6], ModifierKeys.Control | ModifierKeys.Alt);
+        }
+        finally { note.Window.DisposeWindow(); }
+    }
+
     private static void TestFormattingToolbar(string output)
     {
+        TestDisabledFormattingShortcuts();
         var note = new EditorSession("## 标题\n\n正文\n\n- 项目\n\n1. 编号\n\n- [x] 完成\n\n```cs\nvar x = 1;\n```");
         var bar = FormattingBar(note.Window);
         var heading = FindFormatButton(bar, "标题");
@@ -117,10 +143,10 @@ internal static partial class Checks
         var underline = FindFormatButton(bar, "下划线");
         var strike = FindFormatButton(bar, "删除线");
         code = FindFormatButton(bar, "行内代码");
-        note.Key(Key.B, ModifierKeys.Control);
-        note.Key(Key.I, ModifierKeys.Control);
-        note.Key(Key.U, ModifierKeys.Control);
-        note.Key(Key.X, FormatShortcut);
+        FormatToggle(bold).Toggle();
+        FormatToggle(italic).Toggle();
+        FormatToggle(underline).Toggle();
+        FormatToggle(strike).Toggle();
         FormatToggle(code).Toggle();
         DrainFormatting();
         Assert(new[] { bold, italic, underline, strike, code }.All(button => button.IsChecked == true) && note.Markdown == "",
@@ -130,7 +156,7 @@ internal static partial class Checks
         Assert(note.Markdown == "<s><u><em><strong>`code`</strong></em></u></s>" &&
                new[] { bold, italic, underline, strike, code }.All(button => button.IsChecked == true),
                $"the active typing marks are applied to the new text ({note.Markdown}, {bold.IsChecked}/{italic.IsChecked}/{underline.IsChecked}/{strike.IsChecked}/{code.IsChecked}, document language {languageBefore}, input language {InputLanguageManager.Current.CurrentInputLanguage.Name})");
-        note.Key(Key.B, ModifierKeys.Control);
+        note.ToggleFormat("粗体");
         Assert(bold.IsChecked == false && italic.IsChecked == true && code.IsChecked == true && note.Markdown.Contains("<strong>", StringComparison.Ordinal),
                "switching off bold at the caret leaves the earlier text and other typing marks intact");
         note.Key(Key.Right);
@@ -152,7 +178,7 @@ internal static partial class Checks
         Assert(strike.IsChecked == true, "activating a partly applied mark applies it to the full selection");
         note.Key(Key.Z, ModifierKeys.Control);
         Assert(strike.IsChecked == null, "undo updates the toolbar without moving the selection");
-        note.Key(Key.Z, FormatShortcut);
+        note.Key(Key.Z, ControlShift);
         Assert(strike.IsChecked == true, "redo restores the active style");
 
         note = new EditorSession("");
