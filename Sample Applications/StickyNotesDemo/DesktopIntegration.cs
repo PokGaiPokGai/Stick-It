@@ -279,4 +279,10 @@ public static class DesktopIntegration
                 bounds.Bottom - bounds.Top, 0x4 | 0x10)) throw new Win32Exception(); // NOZORDER | NOACTIVATE
     }
 
+    internal static void SetNotePosition(IntPtr handle, int left, int top)
+    {
+        if (!SetWindowPos(handle, IntPtr.Zero, left, top, 0, 0,
+                0x1 | 0x4 | 0x10)) throw new Win32Exception(); // NOSIZE | NOZORDER | NOACTIVATE
+    }
+
 }

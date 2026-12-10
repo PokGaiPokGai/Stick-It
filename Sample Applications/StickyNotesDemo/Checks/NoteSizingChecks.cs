@@ -542,9 +542,17 @@ internal static partial class Checks
             var clickOnCompact = new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
                 { RoutedEvent = UIElement.PreviewMouseLeftButtonDownEvent, Source = row.Inlines.OfType<Run>().First() };
             var compactSurfaceHeight = chrome.SurfaceBounds.Height;
-            editor.RaiseEvent(clickOnCompact);
+            var expandSizeFlashed = false;
+            void WatchExpandResize(object sender, SizeChangedEventArgs e)
+            {
+                if (chrome.SurfaceBounds.Height > compactSurfaceHeight + 2) expandSizeFlashed = true;
+            }
+            chrome.SizeChanged += WatchExpandResize;
+            try { editor.RaiseEvent(clickOnCompact); }
+            finally { chrome.SizeChanged -= WatchExpandResize; }
             if (SystemParameters.ClientAreaAnimation)
             {
+                Assert(!expandSizeFlashed, "resizing the host HWND before frame 0 never flashes the unclipped full height");
                 var expandSlide = Slide(chrome);
                 Assert(expandSlide != null && chrome.IsHeightAnimating,
                     "clicking a compact long note launches a smooth sheet expansion transition");
@@ -584,6 +592,29 @@ internal static partial class Checks
                 settle();
                 Assert(Height() == fitsAll && !editor.IsReadOnly && chrome.BarsVisible,
                     "completing the reversal restores the full editing note cleanly");
+
+                // Verify completing a collapse shrinks the HWND without flashing full height.
+                Invoke(note, "FinishEditing");
+                var fullCollapseSlide = Slide(chrome);
+                var collapseFlashed = false;
+                void WatchCollapseResize(object sender, SizeChangedEventArgs e)
+                {
+                    if (chrome.SurfaceBounds.Height > compactSurfaceHeight + 2) collapseFlashed = true;
+                }
+                chrome.SizeChanged += WatchCollapseResize;
+                try
+                {
+                    Sample(chrome, fullCollapseSlide, .999);
+                    EndSlide(chrome, fullCollapseSlide);
+                }
+                finally { chrome.SizeChanged -= WatchCollapseResize; }
+                settle();
+                Assert(!collapseFlashed && Height() == minimum && Math.Abs(chrome.SurfaceBounds.Height - compactSurfaceHeight) < 2,
+                    "finishing a compact collapse commits the compact HWND without flashing full height");
+
+                // Return to expanded editing state for the remaining assertions below.
+                Invoke(note, "BeginEditing");
+                settle();
             }
 
             slider.Value = 25;

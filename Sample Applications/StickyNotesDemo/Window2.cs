@@ -784,8 +784,6 @@ public sealed class Window2 : Window
     {
         var pending = animatingTargetBounds;
         animatingTargetBounds = null;
-        if (chrome.IsHeightAnimating)
-            chrome.SetEditing(editing, animate: false);
         if (pending is { } target)
         {
             var handle = new WindowInteropHelper(this).Handle;
@@ -800,6 +798,8 @@ public sealed class Window2 : Window
                 }
             }
         }
+        if (chrome.IsHeightAnimating)
+            chrome.SetEditing(editing, animate: false);
     }
 
     private bool FitContentHeight(bool opening = false)
@@ -856,80 +856,98 @@ public sealed class Window2 : Window
             var startBounds = display.Bounds;
             var scale = display.Scale;
             var barPx = display.BarPixels;
+            var startHeight = startBounds.Bottom - startBounds.Top;
+            var endHeight = fitted.Bottom - fitted.Top;
             var startReveal = fromReveal ?? chrome.CurrentReveal;
-            var startSurface = chrome.SurfaceBounds;
-            var startSurfaceTopPx = startSurface.Height > 0
-                ? startBounds.Top + startSurface.Top * scale
-                : startBounds.Top + (1 - startReveal) * barPx;
-            var startSurfaceBottomPx = startSurface.Height > 0
-                ? startBounds.Top + startSurface.Bottom * scale
-                : startBounds.Bottom - (1 - startReveal) * barPx;
-            var startPaperTopPx = startBounds.Top + (chrome.SlotHeight + chrome.PaperOffsetY) * scale;
             var endReveal = editing ? 1d : 0d;
-            var endSurfaceTopPx = fitted.Top + (1 - endReveal) * barPx;
-            var endSurfaceBottomPx = fitted.Bottom - (1 - endReveal) * barPx;
-            var endPaperTopPx = fitted.Top + barPx;
+            var startSurface = chrome.SurfaceBounds;
+            var startTop = startSurface.Height > 0 ? startSurface.Top : (1 - startReveal) * barPx / scale;
+            var startBottom = startSurface.Height > 0 ? startSurface.Bottom : (startHeight - (1 - startReveal) * barPx) / scale;
+            var endTop = (1 - endReveal) * barPx / scale;
+            var endBottom = (endHeight - (1 - endReveal) * barPx) / scale;
 
-            var travelPx = Math.Max(Math.Abs(endSurfaceTopPx - startSurfaceTopPx), Math.Abs(endSurfaceBottomPx - startSurfaceBottomPx));
+            var travelPx = Math.Max(
+                Math.Abs(fitted.Top - startBounds.Top) + Math.Abs(endTop - startTop) * scale,
+                Math.Abs((endBottom - endTop) - (startBottom - startTop)) * scale);
+
             if (shouldAnimate && (travelPx > 2 || chrome.IsHeightAnimating))
             {
-                var oldScrollOffset = editor.VerticalOffset;
-                var hostBounds = new DesktopIntegration.Rect
+                var hostHeight = Math.Max(startHeight, endHeight);
+                var initialHostBounds = new DesktopIntegration.Rect
                 {
                     Left = fitted.Left,
                     Right = fitted.Right,
-                    Top = Math.Min(startBounds.Top, fitted.Top),
-                    Bottom = Math.Max(startBounds.Bottom, fitted.Bottom)
+                    Top = startBounds.Top,
+                    Bottom = startBounds.Top + hostHeight
                 };
-                if (!hostBounds.Equals(startBounds))
-                {
-                    DesktopIntegration.SetNoteBounds(handle, hostBounds);
-                    UpdateLayout();
-                }
 
-                var scrollDeltaPx = (oldScrollOffset - editor.VerticalOffset) * TextScale * scale;
-                var hostPaperTopPx = hostBounds.Top + barPx;
-                var startTop = (startSurfaceTopPx - hostBounds.Top) / scale;
-                var startBottom = (startSurfaceBottomPx - hostBounds.Top) / scale;
-                var endTop = (endSurfaceTopPx - hostBounds.Top) / scale;
-                var endBottom = (endSurfaceBottomPx - hostBounds.Top) / scale;
-                var startPaperOffset = (startPaperTopPx - hostPaperTopPx - scrollDeltaPx) / scale;
-                var endPaperOffset = (endPaperTopPx - hostPaperTopPx) / scale;
+                // Predict scroll-offset reset before resizing so the reading line
+                // stays anchored at frame 0 without waiting for a second layout.
+                var newViewportPaper = Math.Max(0, hostHeight / scale - 2 * chrome.SlotHeight - VerticalPadding);
+                var newScrollable = Math.Max(0, editor.ExtentHeight - newViewportPaper / TextScale);
+                var scrollDeltaDip = (editor.VerticalOffset - Math.Min(editor.VerticalOffset, newScrollable)) * TextScale;
+                var startPaperOffset = chrome.PaperOffsetY - scrollDeltaDip;
 
                 var expanding = (endBottom - endTop) > (startBottom - startTop);
-                var distanceDip = Math.Max(Math.Abs(endTop - startTop), Math.Abs(endBottom - startBottom));
+                var distanceDip = Math.Max(
+                    Math.Abs(fitted.Top - startBounds.Top) / scale,
+                    Math.Max(Math.Abs(endTop - startTop), Math.Abs(endBottom - startBottom)));
                 var durationMs = expanding
                     ? Math.Clamp(165 + distanceDip * 0.11, 175, 240)
                     : Math.Clamp(155 + distanceDip * 0.09, 165, 215);
 
                 var targetBounds = fitted;
-                var needsCommit = !hostBounds.Equals(targetBounds);
+                var startWindowTop = startBounds.Top;
+                var targetWindowTop = targetBounds.Top;
+                var lastMovedTop = startWindowTop;
+                var needsResizeCommit = hostHeight != endHeight;
+
+                Action<double> onProgress = startWindowTop == targetWindowTop ? null : t =>
+                {
+                    var currentTop = (int)Math.Round(startWindowTop + (targetWindowTop - startWindowTop) * t);
+                    if (currentTop == lastMovedTop) return;
+                    lastMovedTop = currentTop;
+                    var hwnd = new WindowInteropHelper(this).Handle;
+                    if (hwnd != IntPtr.Zero && !disposing)
+                    {
+                        fittingHeight = true;
+                        try { DesktopIntegration.SetNotePosition(hwnd, targetBounds.Left, currentTop); }
+                        finally { fittingHeight = false; }
+                    }
+                };
+
+                // Arm the clipped frame-0 state BEFORE resizing the HWND so WM_SIZE
+                // never paints a 1-frame unclipped full-height flash, and keep Top
+                // unchanged during the resize so the layered surface never shifts.
                 animatingTargetBounds = targetBounds;
                 chrome.AnimateSheet(new NoteChrome.SheetTransition(
                     startTop, startBottom, endTop, endBottom,
-                    startPaperOffset, endPaperOffset,
+                    startPaperOffset, 0,
                     startReveal, endReveal, editing,
                     () =>
                     {
                         animatingTargetBounds = null;
-                        if (needsCommit && !disposing)
+                        if (disposing) return;
+                        var hwnd = new WindowInteropHelper(this).Handle;
+                        if (hwnd == IntPtr.Zero) return;
+                        if (needsResizeCommit || lastMovedTop != targetWindowTop)
                         {
-                            var hwnd = new WindowInteropHelper(this).Handle;
-                            if (hwnd != IntPtr.Zero)
-                            {
-                                fittingHeight = true;
-                                try { DesktopIntegration.SetNoteBounds(hwnd, targetBounds); }
-                                finally { fittingHeight = false; }
-                            }
+                            fittingHeight = true;
+                            try { DesktopIntegration.SetNoteBounds(hwnd, targetBounds); }
+                            finally { fittingHeight = false; }
                         }
-                    }), durationMs);
+                    }, onProgress), durationMs);
+
+                if (hostHeight != startHeight)
+                    DesktopIntegration.SetNoteBounds(handle, initialHostBounds);
                 return boundsChanged;
             }
 
             animatingTargetBounds = null;
-            if (chrome.IsHeightAnimating) chrome.CancelTransition();
+            if (chrome.IsHeightAnimating) chrome.CancelTransition(updateSurface: false);
             if (!fitted.Equals(startBounds)) DesktopIntegration.SetNoteBounds(handle, fitted);
             if (transitionEditing) chrome.SetEditing(editing, animateBounds);
+            else chrome.CancelTransition(updateSurface: true);
             return boundsChanged;
         }
         finally { fittingHeight = false; }

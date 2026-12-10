@@ -24,7 +24,8 @@ internal sealed class NoteChrome : Grid
         double StartPaperOffset, double EndPaperOffset,
         double StartReveal, double EndReveal,
         bool EndEditing,
-        Action Completed);
+        Action Completed,
+        Action<double> OnProgress = null);
 
     private readonly RectangleGeometry outline = new() { RadiusX = Corner, RadiusY = Corner };
     private readonly RectangleGeometry paperClip = new() { RadiusX = Corner, RadiusY = Corner };
@@ -36,6 +37,7 @@ internal sealed class NoteChrome : Grid
     private readonly RowDefinition topRow = new(), bottomRow = new();
     private AnimationClock transition;
     private SheetTransition? activeSheet;
+    private bool suppressSurfaceUpdate;
     internal bool BarsVisible => header.Visibility == Visibility.Visible;
     internal bool IsHeightAnimating => activeSheet != null;
     internal bool TargetEditing => activeSheet?.EndEditing ?? BarsVisible;
@@ -104,6 +106,7 @@ internal sealed class NoteChrome : Grid
 
     private void UpdateSurface()
     {
+        if (suppressSurfaceUpdate) return;
         if (activeSheet is { } sheet)
         {
             var t = (double)GetValue(SheetProgressProperty);
@@ -136,6 +139,7 @@ internal sealed class NoteChrome : Grid
             {
                 header.Opacity = footer.Opacity = 1;
             }
+            sheet.OnProgress?.Invoke(t);
             return;
         }
 
@@ -149,22 +153,30 @@ internal sealed class NoteChrome : Grid
         outline.Rect = new Rect(0, inset, RenderSize.Width, Math.Max(0, RenderSize.Height - 2 * inset));
     }
 
-    internal void CancelTransition()
+    internal void CancelTransition(bool updateSurface = true)
     {
         if (transition == null && activeSheet == null) return;
         var currentReveal = CurrentReveal;
-        transition = null;
-        activeSheet = null;
-        ApplyAnimationClock(RevealProperty, null);
-        ApplyAnimationClock(SheetProgressProperty, null);
-        SetValue(RevealProperty, currentReveal);
-        SetValue(SheetProgressProperty, 0d);
-        UpdateSurface();
+        suppressSurfaceUpdate = true;
+        try
+        {
+            transition = null;
+            activeSheet = null;
+            ApplyAnimationClock(RevealProperty, null);
+            ApplyAnimationClock(SheetProgressProperty, null);
+            SetValue(RevealProperty, currentReveal);
+            SetValue(SheetProgressProperty, 0d);
+        }
+        finally
+        {
+            suppressSurfaceUpdate = false;
+        }
+        if (updateSurface) UpdateSurface();
     }
 
     internal void AnimateSheet(SheetTransition sheet, double durationMs)
     {
-        CancelTransition();
+        CancelTransition(updateSurface: false);
         activeSheet = sheet;
         var showBars = sheet.StartReveal > 0.001 || sheet.EndReveal > 0.001;
         header.IsHitTestVisible = footer.IsHitTestVisible = sheet.EndEditing;
@@ -173,14 +185,24 @@ internal sealed class NoteChrome : Grid
         void Finish()
         {
             var completed = activeSheet?.Completed;
-            activeSheet = null;
-            transition = null;
-            ApplyAnimationClock(SheetProgressProperty, null);
-            SetValue(SheetProgressProperty, 0d);
-            SetValue(RevealProperty, sheet.EndEditing ? 1d : 0d);
-            header.IsHitTestVisible = footer.IsHitTestVisible = sheet.EndEditing;
-            header.Visibility = footer.Visibility = sheet.EndEditing ? Visibility.Visible : Visibility.Hidden;
-            completed?.Invoke();
+            suppressSurfaceUpdate = true;
+            try
+            {
+                activeSheet = null;
+                transition = null;
+                ApplyAnimationClock(SheetProgressProperty, null);
+                SetValue(SheetProgressProperty, 0d);
+                SetValue(RevealProperty, sheet.EndEditing ? 1d : 0d);
+                header.IsHitTestVisible = footer.IsHitTestVisible = sheet.EndEditing;
+                header.Visibility = footer.Visibility = sheet.EndEditing ? Visibility.Visible : Visibility.Hidden;
+                // Keep current clip/outline frozen until completed commits the
+                // shrunk HWND size, preventing a 1-frame full-height flash.
+                completed?.Invoke();
+            }
+            finally
+            {
+                suppressSurfaceUpdate = false;
+            }
             UpdateSurface();
         }
 
@@ -201,7 +223,7 @@ internal sealed class NoteChrome : Grid
 
     internal void SetEditing(bool editing, bool animate, Action completed = null)
     {
-        if (activeSheet != null) CancelTransition();
+        if (activeSheet != null) CancelTransition(updateSurface: !animate);
         var from = (double)GetValue(RevealProperty);
         double to = editing ? 1 : 0;
         header.IsHitTestVisible = footer.IsHitTestVisible = editing;
