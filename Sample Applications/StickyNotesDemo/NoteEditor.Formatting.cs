@@ -102,10 +102,26 @@ internal sealed partial class NoteEditor
             if (decorations.Any(decoration => decoration.Location == TextDecorationLocation.Strikethrough))
                 marks |= InlineStyle.Strike;
         }
-        if (range.Start.Paragraph is { } paragraph && FormatOf(paragraph) is not CodeBlockInfo &&
+        if ((range.Start.Paragraph is not { } paragraph || FormatOf(paragraph) is not CodeBlockInfo) &&
             range.GetPropertyValue(TextElement.FontFamilyProperty) is FontFamily font && font.Source == CodeFont.Source)
             marks |= InlineStyle.Code;
         return marks;
+    }
+
+    private void ApplyMarks(InlineStyle marks)
+    {
+        Selection.ApplyPropertyValue(TextElement.FontWeightProperty,
+            marks.HasFlag(InlineStyle.Bold) ? FontWeights.Bold : FontWeights.Normal);
+        Selection.ApplyPropertyValue(TextElement.FontStyleProperty,
+            marks.HasFlag(InlineStyle.Italic) ? FontStyles.Italic : FontStyles.Normal);
+        var decorations = new TextDecorationCollection();
+        if (marks.HasFlag(InlineStyle.Underline)) decorations.Add(TextDecorations.Underline);
+        if (marks.HasFlag(InlineStyle.Strike)) decorations.Add(TextDecorations.Strikethrough);
+        Selection.ApplyPropertyValue(Inline.TextDecorationsProperty, decorations);
+        Selection.ApplyPropertyValue(TextElement.FontFamilyProperty,
+            marks.HasFlag(InlineStyle.Code) ? CodeFont : Document.FontFamily);
+        Selection.ApplyPropertyValue(TextElement.BackgroundProperty,
+            marks.HasFlag(InlineStyle.Code) ? InlineCodeBackground : Brushes.Transparent);
     }
 
     private IEnumerable<TextRange> FormattingRanges()

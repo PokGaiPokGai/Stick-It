@@ -63,6 +63,13 @@ public static class DesktopIntegration
             throw new Win32Exception();
     }
 
+    internal static void SetNoteTopmost(IntPtr hwnd, bool topmost)
+    {
+        if (IsTopmost(hwnd) == topmost) return;
+        if (!PlaceNoteAfter(hwnd, new IntPtr(topmost ? -1 : -2)))
+            throw new Win32Exception();
+    }
+
     private static bool PlaceNoteAfter(IntPtr hwnd, IntPtr after)
     {
         const uint keepBoundsAndFocus = 0x1 | 0x2 | 0x10 | 0x200; // NOSIZE | NOMOVE | NOACTIVATE | NOOWNERZORDER

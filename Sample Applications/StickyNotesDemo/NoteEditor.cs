@@ -104,6 +104,7 @@ internal sealed partial class NoteEditor : RichTextBox
     }
 
     internal event Action DocumentEdited;
+    internal event Action ExitEditRequested;
     internal string PlainText
     {
         get
@@ -268,11 +269,21 @@ internal sealed partial class NoteEditor : RichTextBox
             format = () => WrapQuote(paragraph);
         else if (prefix == "---" && CanInsertDivider(paragraph))
             format = () => CaretPosition = ReplaceDividerMarker(paragraph);
-        else if (prefix == Backtick + Backtick + Backtick)
-            format = () => SetCodeBlock(paragraph, "");
+        else if (TryParseCodeFence(prefix, out var language))
+            format = () => SetCodeBlock(paragraph, language);
         else return false;
 
         ApplyAfterInput(NoteLists.TextStart(paragraph), end, (marker, atTrigger) => ApplyBlockShortcut(paragraph, marker, atTrigger, format));
+        return true;
+    }
+
+    private static bool TryParseCodeFence(string prefix, out string language)
+    {
+        language = "";
+        if (!prefix.StartsWith(Backtick + Backtick + Backtick, StringComparison.Ordinal)) return false;
+        var info = prefix[3..];
+        if (info.Any(c => c == (char)0x60 || char.IsWhiteSpace(c))) return false;
+        language = info;
         return true;
     }
 
@@ -355,6 +366,89 @@ internal sealed partial class NoteEditor : RichTextBox
         CaretPosition = paragraph.ContentStart.GetInsertionPosition(LogicalDirection.Forward);
     }
 
+    internal void PastePlainText(string explicitText = null)
+    {
+        if (IsReadOnly) return;
+        CommitTyping();
+        string text = explicitText;
+        if (text == null)
+        {
+            try
+            {
+                if (Clipboard.ContainsText(TextDataFormat.UnicodeText)) text = Clipboard.GetText(TextDataFormat.UnicodeText);
+                else if (Clipboard.ContainsText()) text = Clipboard.GetText();
+            }
+            catch (ExternalException) { return; }
+        }
+        if (string.IsNullOrEmpty(text)) return;
+        Change(() => InsertPlainText(text));
+    }
+
+    private void InsertPlainText(string text)
+    {
+        var lines = text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+        var inCode = CaretPosition.Paragraph is { } current && FormatOf(current) is CodeBlockInfo;
+        if (!Selection.IsEmpty) Selection.Text = "";
+        if (CaretPosition.Paragraph == null)
+        {
+            if (Document.Blocks.Count == 0)
+            {
+                var empty = new Paragraph();
+                Document.Blocks.Add(empty);
+                CaretPosition = empty.ContentStart;
+            }
+            else CaretPosition = CaretPosition.InsertParagraphBreak();
+        }
+        for (var i = 0; i < lines.Length; i++)
+        {
+            if (i > 0) CaretPosition = inCode ? CaretPosition.InsertLineBreak() : CaretPosition.InsertParagraphBreak();
+            if (lines[i].Length == 0) continue;
+            Selection.Text = lines[i];
+            CaretPosition = Selection.End;
+        }
+    }
+
+    internal Hyperlink HyperlinkAtCaret()
+        => HyperlinkAt(CaretPosition) ?? (!Selection.IsEmpty ? HyperlinkAt(Selection.Start) : null);
+
+    internal Hyperlink HyperlinkAtPoint(Point point)
+        => GetPositionFromPoint(point, snapToText: false) is { } position ? HyperlinkAt(position) : null;
+
+    private static Hyperlink HyperlinkAt(TextPointer position)
+    {
+        if (position == null) return null;
+        if (ContainingHyperlink(position) is { } direct) return direct;
+        if (position.GetPointerContext(LogicalDirection.Forward) == TextPointerContext.ElementStart &&
+            position.GetAdjacentElement(LogicalDirection.Forward) is Hyperlink forward)
+            return forward;
+        if (position.GetPointerContext(LogicalDirection.Backward) == TextPointerContext.ElementEnd &&
+            position.GetAdjacentElement(LogicalDirection.Backward) is Hyperlink backward)
+            return backward;
+        return null;
+    }
+
+    internal void Unlink(Hyperlink link)
+    {
+        if (IsReadOnly || link == null) return;
+        CommitTyping();
+        Change(() =>
+        {
+            var container = link.Parent switch
+            {
+                Paragraph paragraph => paragraph.Inlines,
+                Span span => span.Inlines,
+                _ => null
+            };
+            if (container == null) return;
+            foreach (var inline in link.Inlines.ToArray())
+            {
+                link.Inlines.Remove(inline);
+                container.InsertBefore(link, inline);
+            }
+            container.Remove(link);
+        }, preserveSelection: true);
+    }
+
     private void Paste(object sender, DataObjectPastingEventArgs e)
     {
         var clipboard = e.SourceDataObject;
@@ -367,6 +461,12 @@ internal sealed partial class NoteEditor : RichTextBox
         }
         var text = clipboard.GetData(DataFormats.UnicodeText) as string ?? clipboard.GetData(DataFormats.Text) as string;
         if (text == null) return;
+        if (CanWrapSelectionAsLink(text, out var linkUri))
+        {
+            Change(() => WrapSelectionInLink(linkUri, text.Trim()));
+            e.CancelCommand();
+            return;
+        }
         var plainText = e.FormatToApply == DataFormats.UnicodeText || e.FormatToApply == DataFormats.Text;
         var fragment = ReadFormattedPaste(text, allowIndentedCode: plainText);
         if (fragment == null) return;
@@ -379,6 +479,45 @@ internal sealed partial class NoteEditor : RichTextBox
         else
             Change(() => InsertFragment(fragment));
         e.CancelCommand();
+    }
+
+    private bool CanWrapSelectionAsLink(string text, out Uri uri)
+    {
+        uri = null;
+        if (Selection.IsEmpty || Selection.Start.Paragraph is not { } paragraph ||
+            paragraph != Selection.End.Paragraph || FormatOf(paragraph) is CodeBlockInfo ||
+            ContainingHyperlink(Selection.Start) != null || ContainingHyperlink(Selection.End) != null ||
+            NoteLists.InlineText(Selection.Start, Selection.End).Length == 0 ||
+            !TryParseLinkUri(text, out uri))
+            return false;
+
+        for (var point = Selection.Start; point != null && point.CompareTo(Selection.End) < 0;
+             point = point.GetNextContextPosition(LogicalDirection.Forward))
+            if (point.GetPointerContext(LogicalDirection.Forward) == TextPointerContext.ElementStart &&
+                point.GetAdjacentElement(LogicalDirection.Forward) is Hyperlink)
+                return false;
+        return true;
+    }
+
+    private void WrapSelectionInLink(Uri uri, string displayUrl)
+    {
+        var paragraph = Selection.Start.Paragraph;
+        var inlineMarkdown = MarkdownWriter.WriteInlineSelection(paragraph, Selection);
+        var rendered = Render(inlineMarkdown);
+        var link = CreateHyperlink(uri, displayUrl);
+        if (rendered.Blocks.FirstBlock is Paragraph source && source.Inlines.Count > 0)
+        {
+            foreach (var inline in source.Inlines.ToArray())
+            {
+                source.Inlines.Remove(inline);
+                link.Inlines.Add(inline);
+            }
+        }
+        else link.Inlines.Add(new Run(NoteLists.InlineText(Selection.Start, Selection.End)));
+        Selection.Text = "";
+        var span = new Span((Inline)null, CaretPosition);
+        span.Inlines.Add(link);
+        CaretPosition = link.ElementEnd.GetInsertionPosition(LogicalDirection.Forward);
     }
 
     private void InsertFragment(FlowDocument fragment)

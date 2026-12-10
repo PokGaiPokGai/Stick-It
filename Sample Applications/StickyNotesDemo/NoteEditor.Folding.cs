@@ -29,6 +29,24 @@ internal sealed class FoldedSection
         Markdown = string.Join("\n\n", parts.Select(part => part.Text ?? part.Child.Markdown));
     }
 
+    internal void CollectFoldedIndices(List<int> folded, ref int headingIndex)
+    {
+        for (var i = 0; i < parts.Length; i++)
+        {
+            var (text, child) = parts[i];
+            if (child != null)
+            {
+                if (headingIndex > 0) folded.Add(headingIndex - 1);
+                child.CollectFoldedIndices(folded, ref headingIndex);
+                continue;
+            }
+            var document = RenderFoldedContent(text);
+            foreach (var block in document.Blocks)
+                if (block is Paragraph paragraph && HeadingLevel(paragraph) > 0)
+                    headingIndex++;
+        }
+    }
+
     internal BlockUIContainer Placeholder() => new(new Border { Height = 0, IsHitTestVisible = false })
     {
         Tag = this,
@@ -67,6 +85,48 @@ internal sealed partial class NoteEditor
         .Where(heading => HeadingLevel(heading) > 0 && heading.NextBlock is { } next && !EndsSection(next, HeadingLevel(heading)));
 
     internal static bool IsHeadingFolded(Paragraph heading) => heading.NextBlock is BlockUIContainer { Tag: FoldedSection };
+
+    internal int[] GetFoldedHeadingIndices()
+    {
+        if (!FoldedSections.Any()) return null;
+        var folded = new List<int>();
+        var headingIndex = 0;
+        foreach (var block in Document.Blocks)
+        {
+            if (block is Paragraph paragraph && HeadingLevel(paragraph) > 0)
+                headingIndex++;
+            else if (block is BlockUIContainer { Tag: FoldedSection section })
+            {
+                if (headingIndex > 0) folded.Add(headingIndex - 1);
+                section.CollectFoldedIndices(folded, ref headingIndex);
+            }
+        }
+        return folded.Count == 0 ? null : folded.ToArray();
+    }
+
+    internal void RestoreFoldedHeadings(int[] indices)
+    {
+        if (indices == null || indices.Length == 0) return;
+        var headings = Document.Blocks.OfType<Paragraph>().Where(p => HeadingLevel(p) > 0).ToArray();
+        changeDepth++;
+        try
+        {
+            foreach (var index in indices.Distinct().OrderByDescending(i => i))
+            {
+                if (index < 0 || index >= headings.Length) continue;
+                var heading = headings[index];
+                if (heading.Parent != Document || IsHeadingFolded(heading)) continue;
+                var contents = new List<Block>();
+                for (var block = heading.NextBlock; block != null && !EndsSection(block, HeadingLevel(heading)); block = block.NextBlock)
+                    contents.Add(block);
+                if (contents.Count == 0) continue;
+                var part = new FoldedSection(contents.ToArray());
+                Document.Blocks.InsertAfter(heading, part.Placeholder());
+                foreach (var block in contents) Document.Blocks.Remove(block);
+            }
+        }
+        finally { changeDepth--; }
+    }
 
     private static bool EndsSection(Block block, int level)
         => block is Paragraph next && HeadingLevel(next) is var nextLevel && nextLevel > 0 && nextLevel <= level;

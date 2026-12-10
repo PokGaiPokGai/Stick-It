@@ -24,6 +24,8 @@ public sealed class Window2 : Window
     private const double ResizeBorder = 5;
     private const double HeadingArrowWidth = 12;
     private const double HeadingArrowHeight = 20;
+    private const double FoldBadgeWidth = 24;
+    private const double FoldBadgeHeight = 16;
     private static readonly ResourceDictionary FormattingToolbarStyles = new()
     {
         Source = new Uri("pack://application:,,,/Stick It;component/Assets/FormattingToolbar.xaml")
@@ -33,13 +35,19 @@ public sealed class Window2 : Window
     public event Action Changed;
     internal event Action CardChanged;
     public event Action DeleteRequested;
+    internal event Action NewNoteRequested;
+    internal event Action AlwaysOnTopChanged;
+    internal event Action<int> FontZoomRequested;
     private readonly NoteEditor editor;
     private readonly Grid body = new();
     private readonly Canvas headingArrows = new();
+    private readonly Canvas foldBadges = new();
     private readonly Border paper;
     private readonly NoteChrome chrome;
     private readonly ScrollViewer footer;
     private readonly TextBlock placeholder;
+    private readonly Button pinButton;
+    private readonly ContextMenu editContext;
     private DispatcherOperation formattingRefresh;
     private DispatcherOperation heightFit;
     private DispatcherOperation pinRepair;
@@ -61,7 +69,7 @@ public sealed class Window2 : Window
         Title="Stick It";
         Icon=BitmapFrame.Create(new Uri("pack://application:,,,/Stick It;component/Assets/StickIt.ico"));
         Width=data.Width; Height=data.Height; Left=data.Left; Top=data.Top;
-        MinWidth=200; Topmost=true; ShowInTaskbar=false;
+        MinWidth=200; Topmost=data.AlwaysOnTop; ShowInTaskbar=false;
         WindowStyle=WindowStyle.None; ResizeMode=ResizeMode.CanResize;
         Background=Brushes.Transparent; AllowsTransparency=true;
         WindowChrome.SetWindowChrome(this, new WindowChrome { CaptionHeight=0, ResizeBorderThickness=new Thickness(ResizeBorder,0,ResizeBorder,0), GlassFrameThickness=new Thickness(0), CornerRadius=new CornerRadius(NoteChrome.Corner) });
@@ -71,39 +79,40 @@ public sealed class Window2 : Window
         };
         var header=new Grid { Background=Brushes.Transparent, Margin=new Thickness(9,0,6,0) };
         header.MouseLeftButtonDown += (_, e) => { if (e.ButtonState==MouseButtonState.Pressed) DragMove(); };
+
+        var context = CreateNoteContextMenu();
+        editContext = CreateEditContextMenu();
+
+        var leftActions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
+        var addButton = IconButton("\uE710", "新建便签");
+        addButton.Click += (_, _) => NewNoteRequested?.Invoke();
+        pinButton = IconButton("\uE718", "已置顶（点击取消置顶）");
+        pinButton.Click += (_, _) => SetAlwaysOnTop(!Data.AlwaysOnTop);
+        UpdatePinButton();
+        var moreButton = IconButton("\uE712", "颜色与更多选项");
+        moreButton.Click += (_, _) =>
+        {
+            context.PlacementTarget = moreButton;
+            context.Placement = PlacementMode.Bottom;
+            context.IsOpen = true;
+        };
+        leftActions.Children.Add(addButton);
+        leftActions.Children.Add(pinButton);
+        leftActions.Children.Add(moreButton);
+        header.Children.Add(leftActions);
+
         var close = IconButton("\uE8BB", "收起便签");
         close.HorizontalAlignment = HorizontalAlignment.Right;
         close.VerticalAlignment = VerticalAlignment.Top;
         close.Click += (_, _) => Close();
         header.Children.Add(close);
 
-        var context=new ContextMenu();
-        var palette=new StackPanel { Orientation=Orientation.Horizontal, Margin=new Thickness(4) };
-        foreach (var color in NoteData.Colors)
-        {
-            var swatch=new Button { Width=24, Height=24, Margin=new Thickness(3), Background=(Brush)new BrushConverter().ConvertFromString(color), BorderThickness=new Thickness(0), ToolTip=color };
-            swatch.Click += (_, _) => { Data.Color=color; chrome.Background=PaperBrush; Data.Modified=DateTime.Now; context.IsOpen=false; NotifyCardChanged(); };
-            palette.Children.Add(swatch);
-        }
-        context.Items.Add(new MenuItem { Header=palette, StaysOpenOnClick=true });
-        context.Items.Add(new Separator());
-        var resetHeight = new MenuItem { Header = "恢复自动高度" };
-        context.Opened += (_, _) => resetHeight.Visibility = Data.ManualMinimumHeight.HasValue || Data.CompactHeight.HasValue
-            ? Visibility.Visible : Visibility.Collapsed;
-        resetHeight.Click += (_, _) =>
-        {
-            Data.ManualMinimumHeight = null;
-            Data.CompactHeight = null;
-            compactEditHeight = null;
-            QueueHeightFit();
-            Changed?.Invoke();
-        };
-        context.Items.Add(resetHeight);
-        var delete=new MenuItem { Header="删除便签" }; delete.Click += (_, _) => DeleteRequested?.Invoke(); context.Items.Add(delete);
         editor = new NoteEditor(data.Markdown) { ContextMenu = context };
+        if (data.FoldedHeadings is { Length: > 0 })
+            editor.RestoreFoldedHeadings(data.FoldedHeadings);
         body.Children.Add(editor);
         footer = CreateFormattingToolbar();
-        paper.Child = new Grid { Children = { body, headingArrows } };
+        paper.Child = new Grid { Children = { body, headingArrows, foldBadges } };
         chrome = new NoteChrome(paper, header, footer) { Background = PaperBrush, ContextMenu = context };
         Content = chrome;
         editor.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, e) =>
@@ -119,6 +128,7 @@ public sealed class Window2 : Window
             SaveDocumentChanges();
             QueueFormattingRefresh();
         };
+        editor.ExitEditRequested += () => { if (editing) FinishEditing(); };
         headingArrows.LayoutUpdated += (_, _) => LayoutHeadingArrows();
         editor.SelectionChanged += (_, _) => QueueFormattingRefresh();
         editor.GotKeyboardFocus += (_, _) => QueueFormattingRefresh();
@@ -149,7 +159,7 @@ public sealed class Window2 : Window
         Deactivated += (_, _) =>
         {
             var wasEditing = editing;
-            if (!context.IsOpen) FinishEditing();
+            if (!context.IsOpen && !editContext.IsOpen) FinishEditing();
             resumeEditingOnActivation = wasEditing;
         };
         Activated += (_, _) =>
@@ -158,10 +168,13 @@ public sealed class Window2 : Window
             // after an input-language popup or switching applications, without a click.
             if (resumeEditingOnActivation) BeginEditing();
         };
-        context.Closed += (_, _) => {
+        void HandleContextClosed(object sender, RoutedEventArgs e)
+        {
             if (editing && IsActive) editor.Focus();
             else FinishEditing();
-        };
+        }
+        context.Closed += HandleContextClosed;
+        editContext.Closed += HandleContextClosed;
         LocationChanged += (_, _) =>
         {
             if (fittingHeight || WindowState != WindowState.Normal) return;
@@ -193,13 +206,13 @@ public sealed class Window2 : Window
     {
         // Let the click choose whether to edit instead of resuming before it arrives.
         if (message == 0x0021) resumeEditingOnActivation = false; // WM_MOUSEACTIVATE
-        if (message == 0x0047 && IsVisible && !disposing && pinRepair == null && !DesktopIntegration.IsTopmost(hwnd)) // WM_WINDOWPOSCHANGED
+        if (message == 0x0047 && Data.AlwaysOnTop && IsVisible && !disposing && pinRepair == null && !DesktopIntegration.IsTopmost(hwnd)) // WM_WINDOWPOSCHANGED
         {
             // WPF updates WindowState after this message during a native restore.
             pinRepair = Dispatcher.InvokeAsync(() =>
             {
                 pinRepair = null;
-                if (IsVisible && !disposing && WindowState != WindowState.Minimized)
+                if (Data.AlwaysOnTop && IsVisible && !disposing && WindowState != WindowState.Minimized)
                     DesktopIntegration.EnsureNoteTopmost(hwnd);
             });
         }
@@ -292,7 +305,14 @@ public sealed class Window2 : Window
     protected override void OnPreviewMouseWheel(MouseWheelEventArgs e)
     {
         base.OnPreviewMouseWheel(e);
-        if (e.Handled || editing || MousePassthrough) return;
+        if (e.Handled || MousePassthrough) return;
+        if (Keyboard.Modifiers == ModifierKeys.Control && e.Delta != 0)
+        {
+            FontZoomRequested?.Invoke(e.Delta > 0 ? 1 : -1);
+            e.Handled = true;
+            return;
+        }
+        if (editing) return;
         ScrollReadingContent(e.Delta);
         e.Handled = true;
     }
@@ -329,6 +349,155 @@ public sealed class Window2 : Window
     public string PlainText => editor.PlainText;
     internal FlowDocument CreatePreview() => NotePreview.Create(editor.CompleteDocument);
 
+    internal void SetColor(string color)
+    {
+        if (Data.Color == color) return;
+        Data.Color = color;
+        chrome.Background = PaperBrush;
+        Data.Modified = DateTime.Now;
+        NotifyCardChanged();
+    }
+
+    internal void SetAlwaysOnTop(bool pinned)
+    {
+        if (Data.AlwaysOnTop == pinned) return;
+        Data.AlwaysOnTop = pinned;
+        Topmost = pinned;
+        var handle = new WindowInteropHelper(this).Handle;
+        if (handle != IntPtr.Zero) DesktopIntegration.SetNoteTopmost(handle, pinned);
+        UpdatePinButton();
+        AlwaysOnTopChanged?.Invoke();
+        Changed?.Invoke();
+    }
+
+    private void UpdatePinButton()
+    {
+        if (pinButton == null) return;
+        pinButton.Content = Data.AlwaysOnTop ? "\uE840" : "\uE718";
+        pinButton.Opacity = Data.AlwaysOnTop ? 0.95 : 0.42;
+        pinButton.ToolTip = Data.AlwaysOnTop ? "已置顶（点击取消置顶）" : "未置顶（点击置顶）";
+        System.Windows.Automation.AutomationProperties.SetName(pinButton, (string)pinButton.ToolTip);
+    }
+
+    private StackPanel CreatePalette(ContextMenu owner)
+    {
+        var palette = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(4) };
+        foreach (var color in NoteData.Colors)
+        {
+            var swatch = new Button { Width = 24, Height = 24, Margin = new Thickness(3), Background = (Brush)new BrushConverter().ConvertFromString(color), BorderThickness = new Thickness(0), ToolTip = color };
+            swatch.Click += (_, _) => { SetColor(color); owner.IsOpen = false; };
+            palette.Children.Add(swatch);
+        }
+        return palette;
+    }
+
+    private void ResetManualHeight()
+    {
+        Data.ManualMinimumHeight = null;
+        Data.CompactHeight = null;
+        compactEditHeight = null;
+        QueueHeightFit();
+        Changed?.Invoke();
+    }
+
+    private ContextMenu CreateNoteContextMenu()
+    {
+        var menu = new ContextMenu();
+        menu.Items.Add(new MenuItem { Header = CreatePalette(menu), StaysOpenOnClick = true });
+        menu.Items.Add(new Separator());
+        var pin = new MenuItem { Header = "置顶显示", IsCheckable = true };
+        pin.Click += (_, _) => SetAlwaysOnTop(pin.IsChecked);
+        menu.Items.Add(pin);
+        var resetHeight = new MenuItem { Header = "恢复自动高度" };
+        resetHeight.Click += (_, _) => ResetManualHeight();
+        menu.Items.Add(resetHeight);
+        var delete = new MenuItem { Header = "删除便签" };
+        delete.Click += (_, _) => DeleteRequested?.Invoke();
+        menu.Items.Add(delete);
+        menu.Opened += (_, _) =>
+        {
+            pin.IsChecked = Data.AlwaysOnTop;
+            resetHeight.Visibility = Data.ManualMinimumHeight.HasValue || Data.CompactHeight.HasValue
+                ? Visibility.Visible : Visibility.Collapsed;
+        };
+        return menu;
+    }
+
+    private ContextMenu CreateEditContextMenu()
+    {
+        var menu = new ContextMenu();
+        var openLink = new MenuItem { Header = "打开链接" };
+        var copyLink = new MenuItem { Header = "复制链接地址" };
+        var unlink = new MenuItem { Header = "取消超链接" };
+        var linkSeparator = new Separator();
+        Hyperlink activeLink = null;
+        openLink.Click += (_, _) =>
+        {
+            if (activeLink?.NavigateUri is { IsAbsoluteUri: true } uri && uri.Scheme is "http" or "https" or "mailto")
+                Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
+        };
+        copyLink.Click += (_, _) =>
+        {
+            var url = (activeLink?.Tag as LinkInfo)?.Url ?? activeLink?.NavigateUri?.OriginalString;
+            if (!string.IsNullOrEmpty(url))
+                try { Clipboard.SetText(url); } catch (ExternalException) { }
+        };
+        unlink.Click += (_, _) => editor.Unlink(activeLink);
+
+        menu.Items.Add(openLink);
+        menu.Items.Add(copyLink);
+        menu.Items.Add(unlink);
+        menu.Items.Add(linkSeparator);
+
+        menu.Items.Add(new MenuItem { Header = "剪切", Command = ApplicationCommands.Cut });
+        menu.Items.Add(new MenuItem { Header = "复制", Command = ApplicationCommands.Copy });
+        menu.Items.Add(new MenuItem { Header = "粘贴", Command = ApplicationCommands.Paste });
+        var pastePlain = new MenuItem { Header = "粘贴为纯文本", InputGestureText = "Ctrl+Shift+V" };
+        pastePlain.Click += (_, _) => editor.PastePlainText();
+        menu.Items.Add(pastePlain);
+        menu.Items.Add(new Separator());
+        menu.Items.Add(new MenuItem { Header = CreatePalette(menu), StaysOpenOnClick = true });
+        var pin = new MenuItem { Header = "置顶显示", IsCheckable = true };
+        pin.Click += (_, _) => SetAlwaysOnTop(pin.IsChecked);
+        menu.Items.Add(pin);
+        var resetHeight = new MenuItem { Header = "恢复自动高度" };
+        resetHeight.Click += (_, _) => ResetManualHeight();
+        menu.Items.Add(resetHeight);
+        var delete = new MenuItem { Header = "删除便签" };
+        delete.Click += (_, _) => DeleteRequested?.Invoke();
+        menu.Items.Add(delete);
+
+        menu.Opened += (_, _) =>
+        {
+            activeLink = editor.HyperlinkAtPoint(Mouse.GetPosition(editor)) ?? editor.HyperlinkAtCaret();
+            var linkVisibility = activeLink != null ? Visibility.Visible : Visibility.Collapsed;
+            openLink.Visibility = copyLink.Visibility = unlink.Visibility = linkSeparator.Visibility = linkVisibility;
+            pin.IsChecked = Data.AlwaysOnTop;
+            resetHeight.Visibility = Data.ManualMinimumHeight.HasValue || Data.CompactHeight.HasValue
+                ? Visibility.Visible : Visibility.Collapsed;
+        };
+        return menu;
+    }
+
+    private void ToggleFoldAndSave(Paragraph heading)
+    {
+        editor.ToggleHeadingFold(heading);
+        SyncFoldedHeadings(notifyChanged: true);
+        headingArrowsDirty = true;
+        headingArrows.InvalidateArrange();
+        QueueHeightFit();
+    }
+
+    private void SyncFoldedHeadings(bool notifyChanged)
+    {
+        var updated = editor.GetFoldedHeadingIndices();
+        var same = (Data.FoldedHeadings == null && updated == null) ||
+            (Data.FoldedHeadings != null && updated != null && Data.FoldedHeadings.SequenceEqual(updated));
+        if (same) return;
+        Data.FoldedHeadings = updated;
+        if (notifyChanged) Changed?.Invoke();
+    }
+
     private void LayoutHeadingArrows()
     {
         if (!IsVisible || !editor.IsMeasureValid) return;
@@ -336,6 +505,7 @@ public sealed class Window2 : Window
         {
             headingArrowsDirty = false;
             headingArrows.Children.Clear();
+            foldBadges.Children.Clear();
             foreach (var heading in editor.FoldableHeadings)
             {
                 var folded = NoteEditor.IsHeadingFolded(heading);
@@ -351,18 +521,34 @@ public sealed class Window2 : Window
                     Background = Brushes.Transparent, BorderThickness = new Thickness(0), Template = FlatButtonTemplate()
                 };
                 System.Windows.Automation.AutomationProperties.SetName(button, (string)button.ToolTip);
-                button.Click += (_, _) =>
-                {
-                    editor.ToggleHeadingFold(heading);
-                    headingArrowsDirty = true;
-                    headingArrows.InvalidateArrange();
-                    QueueHeightFit();
-                };
+                button.Click += (_, _) => ToggleFoldAndSave(heading);
                 Canvas.SetLeft(button, -HeadingArrowWidth);
                 headingArrows.Children.Add(button);
+
+                if (folded)
+                {
+                    var badge = new Button
+                    {
+                        Content = new TextBlock
+                        {
+                            Text = "···", FontSize = 11, FontWeight = FontWeights.Bold,
+                            Foreground = new SolidColorBrush(Color.FromRgb(115, 115, 115)),
+                            VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center
+                        },
+                        ToolTip = "展开已折叠内容", Tag = heading,
+                        Width = FoldBadgeWidth, Height = FoldBadgeHeight, Focusable = false,
+                        Background = new SolidColorBrush(Color.FromArgb(24, 0, 0, 0)),
+                        BorderThickness = new Thickness(0), Template = FlatButtonTemplate()
+                    };
+                    System.Windows.Automation.AutomationProperties.SetName(badge, "展开已折叠内容");
+                    badge.Click += (_, _) => ToggleFoldAndSave(heading);
+                    foldBadges.Children.Add(badge);
+                }
             }
         }
 
+        var viewportHeight = headingArrows.ActualHeight;
+        var lastTop = viewportHeight - HeadingArrowHeight;
         foreach (Button button in headingArrows.Children)
         {
             var point = NoteLists.TextStart((Paragraph)button.Tag);
@@ -373,16 +559,37 @@ public sealed class Window2 : Window
                 continue;
             }
             var center = editor.TranslatePoint(new Point(0, bounds.Top + bounds.Height / 2), headingArrows).Y;
-            var viewportHeight = headingArrows.ActualHeight;
-            var lastTop = viewportHeight - HeadingArrowHeight;
             var visible = center >= 0 && center < viewportHeight && lastTop >= 0;
             button.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
             if (visible) Canvas.SetTop(button, Math.Clamp(center - HeadingArrowHeight / 2, 0, lastTop));
+        }
+
+        var maxLeft = Math.Max(0, foldBadges.ActualWidth - FoldBadgeWidth - 4);
+        var lastBadgeTop = viewportHeight - FoldBadgeHeight;
+        foreach (Button badge in foldBadges.Children)
+        {
+            var heading = (Paragraph)badge.Tag;
+            var endPoint = heading.ContentEnd.GetInsertionPosition(LogicalDirection.Backward) ?? NoteLists.TextStart(heading);
+            var bounds = endPoint.HasValidLayout ? endPoint.GetCharacterRect(LogicalDirection.Backward) : Rect.Empty;
+            if (bounds.IsEmpty)
+            {
+                badge.Visibility = Visibility.Collapsed;
+                continue;
+            }
+            var origin = editor.TranslatePoint(new Point(bounds.Right + 6, bounds.Top + bounds.Height / 2), foldBadges);
+            var visible = origin.Y >= 0 && origin.Y < viewportHeight && lastBadgeTop >= 0;
+            badge.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+            if (visible)
+            {
+                Canvas.SetLeft(badge, Math.Clamp(origin.X, 0, maxLeft));
+                Canvas.SetTop(badge, Math.Clamp(origin.Y - FoldBadgeHeight / 2, 0, lastBadgeTop));
+            }
         }
     }
 
     private void SaveDocumentChanges()
     {
+        SyncFoldedHeadings(notifyChanged: false);
         var markdown = editor.Markdown;
         if (Data.Markdown == markdown) return;
         Data.Markdown = markdown;
@@ -590,6 +797,7 @@ public sealed class Window2 : Window
     public void Open(bool edit = false, bool activate = true, bool atCursor = false)
     {
         if (activate) SetMousePassthrough(false);
+        var stateChanged = !Data.IsOpen;
         Data.IsOpen = true;
         ShowActivated = activate;
         if (!IsVisible)
@@ -600,12 +808,30 @@ public sealed class Window2 : Window
         }
         Show();
         WindowState = WindowState.Normal;
-        DesktopIntegration.EnsureNoteTopmost(new WindowInteropHelper(this).Handle);
+        if (Data.AlwaysOnTop) DesktopIntegration.EnsureNoteTopmost(new WindowInteropHelper(this).Handle);
         if (activate) Activate();
         if (edit) { BeginEditing(); editor.Focus(); }
         QueueHeightFit();
-        Changed?.Invoke();
+        if (stateChanged) NotifyCardChanged();
+        else Changed?.Invoke();
     }
+
+    internal void HideTemporarily()
+    {
+        SetEditing(false, animate: false);
+        Hide();
+    }
+
+    internal void RestoreTemporarily()
+    {
+        if (!Data.IsOpen || IsVisible) return;
+        ShowActivated = false;
+        Show();
+        WindowState = WindowState.Normal;
+        if (Data.AlwaysOnTop) DesktopIntegration.EnsureNoteTopmost(new WindowInteropHelper(this).Handle);
+        QueueHeightFit();
+    }
+
     private void UpdatePlaceholder() => placeholder.Visibility=!editing && Data.Markdown.Length==0 ? Visibility.Visible : Visibility.Collapsed;
     private void BeginEditing() => SetEditing(true);
     private void FinishEditing() => SetEditing(false);
@@ -616,8 +842,7 @@ public sealed class Window2 : Window
         editing = value;
         compactEditHeight = null;
         editor.IsReadOnly = !value;
-        if (value) editor.ClearValue(ContextMenuProperty);
-        else editor.ContextMenu = chrome.ContextMenu;
+        editor.ContextMenu = value ? editContext : chrome.ContextMenu;
         chrome.SetEditing(value, animate && IsVisible && SystemParameters.ClientAreaAnimation);
         UpdatePlaceholder();
         if (Data.CompactHeight.HasValue) QueueHeightFit();
@@ -626,7 +851,7 @@ public sealed class Window2 : Window
 
     protected override void OnClosing(CancelEventArgs e)
     {
-        if (!disposing) { e.Cancel=true; SetEditing(false, animate:false); Data.IsOpen=false; Hide(); Changed?.Invoke(); }
+        if (!disposing) { e.Cancel=true; SetEditing(false, animate:false); Data.IsOpen=false; Hide(); NotifyCardChanged(); }
         base.OnClosing(e);
     }
     internal void PrepareForShutdown() => disposing = true;

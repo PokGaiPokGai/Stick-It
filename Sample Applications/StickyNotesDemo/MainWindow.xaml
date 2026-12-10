@@ -105,12 +105,20 @@
             </Grid>
             <TextBlock x:Name="PageTitle" Grid.Row="1" Text="便笺" FontSize="{DynamicResource FontSize22}" FontWeight="Bold" Margin="11,0,0,0" VerticalAlignment="Center"/>
             <Grid x:Name="NotesPage" Grid.Row="2">
-                <Grid.RowDefinitions><RowDefinition Height="Auto" MinHeight="40"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                <Grid.RowDefinitions><RowDefinition Height="Auto" MinHeight="40"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
             <Border Background="#EFEFEF" Margin="11,3,11,5">
                 <Grid>
                     <TextBox x:Name="SearchBox" Margin="11,0,34,0" VerticalContentAlignment="Center" Background="Transparent" BorderThickness="0" FontSize="{DynamicResource FontSize13}" TextChanged="SearchChanged"/>
-                    <TextBlock x:Name="SearchHint" Text="搜索…" Margin="11,0,0,0" Foreground="#777777" VerticalAlignment="Center" IsHitTestVisible="False"/>
-                    <TextBlock Text="&#xE721;" FontFamily="Segoe MDL2 Assets" FontSize="{DynamicResource {x:Static SystemFonts.MessageFontSizeKey}}" Foreground="#777777" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,11,0"/>
+                    <TextBlock x:Name="SearchHint" Text="搜索… (Ctrl+F)" Margin="11,0,0,0" Foreground="#777777" VerticalAlignment="Center" IsHitTestVisible="False"/>
+                    <TextBlock x:Name="SearchIcon" Text="&#xE721;" FontFamily="Segoe MDL2 Assets" FontSize="{DynamicResource {x:Static SystemFonts.MessageFontSizeKey}}" Foreground="#777777" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,11,0" IsHitTestVisible="False"/>
+                    <Button x:Name="ClearSearchButton" Content="&#xE711;" FontFamily="Segoe MDL2 Assets" FontSize="11" Foreground="#666666" Background="Transparent" BorderThickness="0"
+                            Width="28" Height="28" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,4,0" Visibility="Collapsed"
+                            ToolTip="清空搜索 (Esc)" AutomationProperties.Name="清空搜索" Click="ClearSearchClick">
+                        <Button.Template><ControlTemplate TargetType="Button">
+                            <Border x:Name="Surface" Background="{TemplateBinding Background}" CornerRadius="4"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+                            <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Background" Value="#DCDCDC"/></Trigger></ControlTemplate.Triggers>
+                        </ControlTemplate></Button.Template>
+                    </Button>
                 </Grid>
             </Border>
             <Grid Grid.Row="1" Margin="11,7,11,10">
@@ -120,8 +128,16 @@
                     </ScrollViewer.Resources>
                     <ItemsControl x:Name="NoteList" HorizontalContentAlignment="Stretch">
                         <ItemsControl.ItemTemplate><DataTemplate>
-                            <Button Background="{Binding Background}" BorderThickness="0" Padding="0" Margin="0,0,0,8" HorizontalContentAlignment="Stretch" Click="OpenCard" Tag="{Binding Note}">
-                                <Button.ContextMenu><ContextMenu><MenuItem Header="删除便签" Click="DeleteCard"/></ContextMenu></Button.ContextMenu>
+                            <Button Background="{Binding Background}" BorderThickness="0" Padding="0" Margin="0,0,0,8" HorizontalContentAlignment="Stretch" Click="OpenCard" Tag="{Binding Note}" ContextMenuOpening="CardContextMenuOpening">
+                                <Button.ContextMenu><ContextMenu>
+                                    <MenuItem x:Name="ToggleOpenCardItem" Header="在桌面显示" Click="ToggleOpenCard"/>
+                                    <MenuItem x:Name="CardPaletteItem" StaysOpenOnClick="True"/>
+                                    <Separator/>
+                                    <MenuItem Header="复制纯文本" Click="CopyCardPlainText"/>
+                                    <MenuItem Header="复制 Markdown" Click="CopyCardMarkdown"/>
+                                    <Separator/>
+                                    <MenuItem Header="删除便签" Click="DeleteCard"/>
+                                </ContextMenu></Button.ContextMenu>
                                 <Button.Template><ControlTemplate TargetType="Button">
                                     <Border Background="{TemplateBinding Background}" CornerRadius="2"><ContentPresenter/></Border>
                                 </ControlTemplate></Button.Template>
@@ -133,7 +149,11 @@
                                                               IsToolBarVisible="False" IsHitTestVisible="False" Focusable="False"
                                                               HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Hidden"
                                                               Background="Transparent" BorderThickness="0" Padding="0"/>
-                                    <TextBlock Text="{Binding Time}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,8,9,2" FontSize="{DynamicResource FontSize9}" Foreground="#555555"/>
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,8,9,2">
+                                        <Ellipse Width="6" Height="6" Fill="#7A7A7A" Margin="0,0,5,0" VerticalAlignment="Center"
+                                                 Visibility="{Binding OpenIndicatorVisibility}" ToolTip="正在桌面显示"/>
+                                        <TextBlock Text="{Binding Time}" FontSize="{DynamicResource FontSize9}" Foreground="#555555" VerticalAlignment="Center"/>
+                                    </StackPanel>
                                     <Polygon Grid.RowSpan="2" Points="0,14 0,0 14,0" Width="14" Height="14" Fill="#18000000" HorizontalAlignment="Right" VerticalAlignment="Bottom"/>
                                 </Grid>
                             </Button>
@@ -145,6 +165,18 @@
                     <TextBlock Text="按 Shift + Alt + W 随手记一笔" Margin="0,10,0,0" FontSize="{DynamicResource FontSize12}" Foreground="#999999" TextWrapping="Wrap" TextAlignment="Center"/>
                 </StackPanel>
             </Grid>
+            <Border x:Name="UndoDeleteBar" Grid.Row="2" Margin="11,0,11,9" Padding="12,8" CornerRadius="6"
+                    Background="#323232" Visibility="Collapsed">
+                <Grid>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <TextBlock Text="已删除一条便签" Foreground="White" FontSize="{DynamicResource FontSize12}" VerticalAlignment="Center"/>
+                    <Button x:Name="UndoDeleteButton" Grid.Column="1" Content="撤销" Margin="8,0,4,0" Padding="8,3"
+                            Foreground="#FFE082" Background="Transparent" BorderThickness="0" FontWeight="SemiBold"
+                            FontSize="{DynamicResource FontSize12}" Click="UndoDeleteClick" Cursor="Hand"/>
+                    <Button Grid.Column="2" Content="&#xE711;" FontFamily="Segoe MDL2 Assets" FontSize="10" Width="22" Height="22"
+                            Foreground="#BBBBBB" Background="Transparent" BorderThickness="0" ToolTip="关闭提示" Click="DismissUndoClick"/>
+                </Grid>
+            </Border>
             </Grid>
             <ScrollViewer x:Name="SettingsPage" Grid.Row="2" Visibility="Collapsed" Margin="15,8,15,12"
                           VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
@@ -200,6 +232,13 @@
                                     <TextBlock Text="游戏隐藏并锁定鼠标时，让操作穿过便签。" FontSize="{DynamicResource FontSize12}" Foreground="#767676" Margin="0,5,0,0" TextWrapping="Wrap"/>
                                 </StackPanel>
                             </CheckBox>
+                            <Border Height="1" Background="#EAEAEA" Margin="15,0"/>
+                            <CheckBox x:Name="StartWithWindows" Style="{StaticResource SettingsSwitch}" Click="StartWithWindowsClick" AutomationProperties.Name="开机自动启动">
+                                <StackPanel>
+                                    <TextBlock Text="开机自动启动" FontSize="{DynamicResource FontSize14}" TextWrapping="Wrap"/>
+                                    <TextBlock Text="登录 Windows 时静默启动到托盘并恢复桌面便签。" FontSize="{DynamicResource FontSize12}" Foreground="#767676" Margin="0,5,0,0" TextWrapping="Wrap"/>
+                                </StackPanel>
+                            </CheckBox>
                         </StackPanel>
                     </Border>
                     <TextBlock Text="快捷操作" Style="{StaticResource SettingsHeading}"/>
@@ -212,7 +251,7 @@
                                     <TextBlock Text="Shift + Alt + W" FontSize="{DynamicResource FontSize12}" Foreground="#525252"/>
                                 </Border>
                             </Grid>
-                            <TextBlock Text="点击便签正文即可编辑，支持 Markdown 和底部格式工具。" FontSize="{DynamicResource FontSize12}" Foreground="#767676" TextWrapping="Wrap" Margin="0,13,0,0"/>
+                            <TextBlock Text="支持 Markdown、Ctrl+Shift+V 纯文本粘贴、Alt+↑/↓ 移动行、Ctrl+滚轮 缩放字号、Esc 退出编辑。" FontSize="{DynamicResource FontSize12}" Foreground="#767676" TextWrapping="Wrap" Margin="0,13,0,0"/>
                         </StackPanel>
                     </Border>
                     <TextBlock Text="应用" Style="{StaticResource SettingsHeading}"/>

@@ -32,6 +32,9 @@ internal static class MarkdownWriter
         return WriteBlocks(document.Blocks, selection: selection);
     }
 
+    internal static string WriteInlineSelection(Paragraph paragraph, TextRange selection)
+        => selection.IsEmpty ? "" : WriteInlines(paragraph.Inlines, selection: selection);
+
     private static bool Included(TextElement element, TextRange selection) => selection == null ||
         selection.Start.CompareTo(element.ContentEnd) < 0 && selection.End.CompareTo(element.ContentStart) > 0;
 

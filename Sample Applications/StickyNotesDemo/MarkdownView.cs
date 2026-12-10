@@ -131,6 +131,37 @@ public static class MarkdownView
         paragraph.Margin = new Thickness(0, 4, 0, 10);
     }
 
+    internal static void ClearCodeBlock(Paragraph paragraph)
+    {
+        paragraph.ClearValue(ParagraphFormatProperty);
+        paragraph.ClearValue(TextElement.FontFamilyProperty);
+        paragraph.ClearValue(TextElement.FontSizeProperty);
+        paragraph.ClearValue(TextElement.BackgroundProperty);
+        paragraph.ClearValue(System.Windows.Documents.Block.PaddingProperty);
+        paragraph.ClearValue(System.Windows.Documents.Block.MarginProperty);
+    }
+
+    internal static bool IsQuote(Section section)
+        => section.Tag is BlockStyle.Quote || section.BorderThickness.Left > 0;
+
+    internal static bool TryParseLinkUri(string text, out Uri uri)
+    {
+        uri = null;
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        var candidate = text.Trim();
+        if (candidate.Any(char.IsWhiteSpace)) return false;
+        return Uri.TryCreate(candidate, UriKind.Absolute, out uri) &&
+            uri.Scheme is "http" or "https" or "mailto";
+    }
+
+    internal static Hyperlink CreateHyperlink(Uri uri, string displayUrl = null)
+        => new()
+        {
+            NavigateUri = uri,
+            Tag = new LinkInfo(displayUrl ?? uri.OriginalString, false),
+            ToolTip = displayUrl ?? uri.OriginalString
+        };
+
     internal static Section Quote() => new()
     {
         Tag = BlockStyle.Quote, BorderBrush = new SolidColorBrush(Color.FromArgb(70, 0, 0, 0)),
@@ -260,10 +291,10 @@ public static class MarkdownView
                     break;
                 case LinkInline link:
                     Span label;
-                    if (!link.IsImage && Uri.TryCreate(link.Url, UriKind.Absolute, out var uri) && (uri.Scheme == "https" || uri.Scheme == "http" || uri.Scheme == "mailto"))
-                        label = new Hyperlink { NavigateUri = uri };
-                    else label = new Span();
-                    label.Tag = new LinkInfo(link.Url ?? "", link.IsImage);
+                    if (!link.IsImage && TryParseLinkUri(link.Url, out var uri))
+                        label = CreateHyperlink(uri, link.Url);
+                    else
+                        label = new Span { Tag = new LinkInfo(link.Url ?? "", link.IsImage) };
                     AddInlines(label.Inlines, link, style);
                     target.Add(label);
                     break;
@@ -294,10 +325,11 @@ public static class MarkdownView
                     break;
                 case AutolinkInline autolink:
                     var address = autolink.IsEmail ? "mailto:" + autolink.Url : autolink.Url;
-                    if (Uri.TryCreate(address, UriKind.Absolute, out var linkUri) &&
-                        linkUri.Scheme is "http" or "https" or "mailto")
+                    if (TryParseLinkUri(address, out var linkUri))
                     {
-                        target.Add(new Hyperlink(StyledRun(autolink.Url, style)) { NavigateUri = linkUri });
+                        var auto = CreateHyperlink(linkUri, address);
+                        auto.Inlines.Add(StyledRun(autolink.Url, style));
+                        target.Add(auto);
                     }
                     else target.Add(StyledRun(autolink.Url, style));
                     break;

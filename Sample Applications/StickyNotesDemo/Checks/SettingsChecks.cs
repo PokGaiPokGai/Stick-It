@@ -79,7 +79,9 @@ internal static partial class Checks
         var mouseToggle = (CheckBox)library.FindName("AutoMouseMode");
         mouseToggle.IsChecked = false;
         mouseToggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-        Assert(!trayToggle.Checked, "the in-window game switch also updates the tray toggle without creating a tray icon");
+        Assert(!trayToggle.Checked && !store.LoadSettings().AutoGameMousePassthrough,
+            "the in-window game switch updates the tray toggle and persists its preference without creating a tray icon");
+        var savedBeforeDrag = File.ReadAllText(settingsPath);
 
         var toggle = (CheckBox)library.FindName("RandomNoteColor");
         Assert(toggle.IsChecked == true, "the settings page reflects the enabled random-color default");
@@ -120,11 +122,11 @@ internal static partial class Checks
         MoveThumb(travel / 5);
         WaitForFontPreview();
         Assert(font.Value == 150 && valueLabel.Text == "150%" && ((ScaleTransform)library.Resources["DocumentTextScale"]).ScaleX == 1.5 &&
-               track.TranslatePoint(new Point(), settingsPage) == originalTrack && File.ReadAllText(settingsPath) == legacySettings,
+               track.TranslatePoint(new Point(), settingsPage) == originalTrack && File.ReadAllText(settingsPath) == savedBeforeDrag,
                "dragging previews the latest size with a steady track and leaves saved preferences untouched");
         EndDrag(true);
         Assert(font.Value == 100 && valueLabel.Text == "100%" && ((ScaleTransform)library.Resources["DocumentTextScale"]).ScaleX == 1 &&
-               File.ReadAllText(settingsPath) == legacySettings, "canceling a drag restores the original text and percentage");
+               File.ReadAllText(settingsPath) == savedBeforeDrag, "canceling a drag restores the original text and percentage");
         var key = new KeyEventArgs(offlineKeyboard, new OfflineInputSource { RootVisual = library }, Environment.TickCount, Key.Right)
             { RoutedEvent = Keyboard.KeyDownEvent };
         font.RaiseEvent(key);
@@ -162,9 +164,12 @@ internal static partial class Checks
         toggle.IsChecked = false;
         toggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
         var reopened = new MainWindow(new NoteStore(directory));
-        Assert(((CheckBox)reopened.FindName("RandomNoteColor")).IsChecked == false && ((Slider)reopened.FindName("FontSizeSlider")).Value == 200 &&
-               !store.LoadSettings().RandomNewNoteColor && store.LoadSettings().CreateNote(random).Color == NoteData.DefaultColor,
-               "the font preference and the random-color switch both persist across reopening");
+        Assert(((CheckBox)reopened.FindName("RandomNoteColor")).IsChecked == false &&
+               ((CheckBox)reopened.FindName("AutoMouseMode")).IsChecked == false &&
+               ((Slider)reopened.FindName("FontSizeSlider")).Value == 200 &&
+               !store.LoadSettings().RandomNewNoteColor && !store.LoadSettings().AutoGameMousePassthrough &&
+               store.LoadSettings().CreateNote(random).Color == NoteData.DefaultColor,
+               "the font, game passthrough and random-color preferences all persist across reopening");
         var restored = ((Window2[])Invoke(reopened, "LoadNotesToRestore")).Single();
         var fresh = (Window2)Invoke(reopened, "AddNote", new NoteData());
         foreach (var other in new[] { restored, fresh })
@@ -211,6 +216,96 @@ internal static partial class Checks
         restored.DisposeWindow();
         fresh.DisposeWindow();
         reopened.Close();
+
+        TestLibraryAndStartupUx(temp);
+    }
+
+    private static void TestLibraryAndStartupUx(string temp)
+    {
+        var today = new DateTime(2026, 12, 10);
+        Assert(NoteCard.FormatTime(new DateTime(2026, 12, 10, 9, 5, 0), today) == "9:05" &&
+               NoteCard.FormatTime(new DateTime(2026, 12, 9, 18, 30, 0), today) == "昨天 18:30" &&
+               NoteCard.FormatTime(new DateTime(2026, 5, 2, 10, 0, 0), today) == "5月2日" &&
+               NoteCard.FormatTime(new DateTime(2025, 11, 12, 10, 0, 0), today) == "2025/11/12",
+            "library cards format today, yesterday, current-year and older timestamps clearly");
+
+        var savedReader = MainWindow.ReadStartupEnabled;
+        var savedWriter = MainWindow.WriteStartupEnabled;
+        var startupState = false;
+        var failWrite = false;
+        MainWindow.ReadStartupEnabled = () => startupState;
+        MainWindow.WriteStartupEnabled = enabled =>
+        {
+            if (failWrite) throw new IOException("模拟注册表拒绝");
+            startupState = enabled;
+        };
+        var store = new NoteStore(Path.Combine(temp, "library-ux"));
+        var library = new MainWindow(store);
+        try
+        {
+            var startupToggle = (CheckBox)library.FindName("StartWithWindows");
+            Assert(startupToggle.IsChecked == false, "startup toggle reflects the initial startup setting");
+            startupToggle.IsChecked = true;
+            startupToggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Assert(startupState && startupToggle.IsChecked == true, "enabling startup writes through the startup handler");
+            failWrite = true;
+            startupToggle.IsChecked = false;
+            startupToggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Assert(startupState && startupToggle.IsChecked == true, "a startup write failure rolls back the switch");
+
+            var note = (Window2)Invoke(library, "AddNote", new NoteData
+            {
+                Markdown = "## 可撤销删除",
+                Color = "#E4F2D5",
+                AlwaysOnTop = false,
+                IsOpen = true
+            });
+            Invoke(library, "RefreshList");
+            var list = (ItemsControl)library.FindName("NoteList");
+            var card = list.Items.Cast<NoteCard>().Single();
+            Assert(card.OpenIndicatorVisibility == Visibility.Visible, "open notes display their active indicator in the library");
+
+            var search = (TextBox)library.FindName("SearchBox");
+            var clear = (Button)library.FindName("ClearSearchButton");
+            search.Text = "撤销";
+            Assert(clear.Visibility == Visibility.Visible && list.Items.Count == 1, "typing in search reveals the clear button");
+            var esc = new KeyEventArgs(offlineKeyboard, new OfflineInputSource { RootVisual = library }, Environment.TickCount, Key.Escape)
+                { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+            library.RaiseEvent(esc);
+            Assert(esc.Handled && search.Text == "" && clear.Visibility == Visibility.Collapsed,
+                "Escape clears active library search and hides the clear button");
+
+            // Ctrl+wheel zoom on a note updates the global font size setting.
+            offlineKeyboard.ActiveModifiers = ModifierKeys.Control;
+            try
+            {
+                var wheel = new MouseWheelEventArgs(Mouse.PrimaryDevice, 0, 120) { RoutedEvent = Mouse.PreviewMouseWheelEvent };
+                note.RaiseEvent(wheel);
+                Assert(wheel.Handled && store.LoadSettings().FontSizePercent == 105,
+                    "Ctrl+wheel on a note steps and saves the interface font size");
+            }
+            finally { offlineKeyboard.ActiveModifiers = ModifierKeys.None; }
+
+            // Soft-delete undo bar recovers the deleted note with all properties intact.
+            Invoke(library, "DeleteNote", note, false);
+            Invoke(library, "RefreshList");
+            var undoBar = (Border)library.FindName("UndoDeleteBar");
+            Assert(list.Items.Count == 0 && undoBar.Visibility == Visibility.Visible,
+                "deleting a note reveals the undo recovery bar");
+            ((Button)library.FindName("UndoDeleteButton")).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Invoke(library, "RefreshList");
+            var recovered = list.Items.Cast<NoteCard>().Single().Note;
+            Assert(undoBar.Visibility == Visibility.Collapsed && recovered.Data.Markdown == "## 可撤销删除" &&
+                   recovered.Data.Color == "#E4F2D5" && !recovered.Data.AlwaysOnTop,
+                "undoing deletion restores the note with its content, color and pin preference");
+        }
+        finally
+        {
+            MainWindow.ReadStartupEnabled = savedReader;
+            MainWindow.WriteStartupEnabled = savedWriter;
+            library.PrepareForShutdown();
+            library.Close();
+        }
     }
 
     private static void WaitForFontPreview()

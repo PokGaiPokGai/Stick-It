@@ -26,6 +26,8 @@ public sealed class NoteData
     public double? ManualMinimumHeight { get; set; }
     public double? CompactHeight { get; set; }
     public bool IsOpen { get; set; } = true;
+    public bool AlwaysOnTop { get; set; } = true;
+    public int[] FoldedHeadings { get; set; }
 }
 
 public sealed record NoteSettings
@@ -35,6 +37,7 @@ public sealed record NoteSettings
     public int FontSizePercent { get; init; } = 100;
     public int NoteHeightLimitPercent { get; init; } = MaxNoteHeightPercent;
     public bool RandomNewNoteColor { get; init; } = true;
+    public bool AutoGameMousePassthrough { get; init; } = true;
 
     internal NoteData CreateNote(Random random) => new()
     {
@@ -83,6 +86,7 @@ public sealed class NoteStore
                     !double.IsFinite(note.Width) || !double.IsFinite(note.Height) || note.Width < 160 || note.Height <= 0 ||
                     (note.ManualMinimumHeight is double minimumHeight && (!double.IsFinite(minimumHeight) || minimumHeight <= 0)) ||
                     (note.CompactHeight is double compactHeight && (!double.IsFinite(compactHeight) || compactHeight <= 0)) ||
+                    (note.FoldedHeadings != null && Array.Exists(note.FoldedHeadings, index => index < 0)) ||
                     note.Color == null || note.Color.Length != 7 || note.Color[0] != '#' ||
                     !int.TryParse(note.Color.AsSpan(1), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out _))
                     throw new InvalidDataException("便签数据格式不正确。");
