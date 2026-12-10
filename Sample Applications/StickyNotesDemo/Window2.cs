@@ -151,7 +151,14 @@ public sealed class Window2 : Window
                     DragMove();
                     return;
                 }
-                SetEditing(true);
+                var clicked = editor.GetPositionFromPoint(e.GetPosition(editor), true);
+                if (SetEditing(true))
+                {
+                    if (clicked != null) editor.CaretPosition = clicked;
+                    else editor.Selection.Select(editor.CaretPosition, editor.CaretPosition);
+                    editor.Focus();
+                    e.Handled = true;
+                }
             }
             QueueFormattingRefresh();
         };
@@ -761,7 +768,7 @@ public sealed class Window2 : Window
         }, DispatcherPriority.Loaded);
     }
 
-    private void FitContentHeight(bool opening = false)
+    private bool FitContentHeight(bool opening = false)
     {
         // Creating the first HWND also raises LocationChanged. Its provisional
         // position must not replace the stored text anchor during restoration.
@@ -786,9 +793,11 @@ public sealed class Window2 : Window
             if (opening) fitted = DesktopIntegration.VisibleBounds(fitted, display.Work);
             editor.SetValue(NoteEditor.HideOverflowScrollbarProperty,
                 height < display.MaximumWindowHeight || contentHeight < display.AvailablePaperHeight);
-            if (!fitted.Equals(display.Bounds)) DesktopIntegration.SetNoteBounds(handle, fitted);
+            var boundsChanged = !fitted.Equals(display.Bounds);
+            if (boundsChanged) DesktopIntegration.SetNoteBounds(handle, fitted);
             var readingHeight = display.PaperHeight(reading);
             if (Data.Height != readingHeight) { Data.Height = readingHeight; Changed?.Invoke(); }
+            return boundsChanged;
         }
         finally { fittingHeight = false; }
     }
@@ -834,17 +843,16 @@ public sealed class Window2 : Window
     private void UpdatePlaceholder() => placeholder.Visibility=!editing && Data.Markdown.Length==0 ? Visibility.Visible : Visibility.Collapsed;
     private void BeginEditing() => SetEditing(true);
     private void FinishEditing() => SetEditing(false);
-    private void SetEditing(bool value, bool animate = true)
+    private bool SetEditing(bool value, bool animate = true)
     {
         resumeEditingOnActivation=false;
-        if (editing == value && animate) return;
+        if (editing == value && animate) return false;
         editing = value;
         compactEditHeight = null;
         editor.IsReadOnly = !value;
         editor.ContextMenu = value ? editContext : chrome.ContextMenu;
         var shouldAnimate = animate && IsVisible && SystemParameters.ClientAreaAnimation;
-        if (value && Data.CompactHeight.HasValue && CanFit && editor.ExtentHeight > 0)
-            FitContentHeight();
+        var boundsChanged = value && Data.CompactHeight.HasValue && CanFit && editor.ExtentHeight > 0 && FitContentHeight();
         chrome.SetEditing(value, shouldAnimate, !value && Data.CompactHeight.HasValue ? () =>
         {
             if (!editing && Data.CompactHeight.HasValue) QueueHeightFit();
@@ -852,6 +860,7 @@ public sealed class Window2 : Window
         UpdatePlaceholder();
         if (value && Data.CompactHeight.HasValue && (!CanFit || editor.ExtentHeight <= 0)) QueueHeightFit();
         if (value) QueueFormattingRefresh();
+        return boundsChanged;
     }
 
     protected override void OnClosing(CancelEventArgs e)

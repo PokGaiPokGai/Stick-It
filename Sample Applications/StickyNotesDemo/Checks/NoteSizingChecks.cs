@@ -539,10 +539,13 @@ internal static partial class Checks
                    data.CompactHeight == display.PaperHeight(minimum) && data.ManualMinimumHeight == null &&
                    editor.IsReadOnly && scroller.ScrollableHeight > 0 && thumb.Opacity == 0,
                 $"a reading note can shrink to two lines and keeps the rest scrollable (viewport={editor.ViewportHeight:F2}, line={lineHeight:F2})");
-            Invoke(note, "BeginEditing");
+            var clickOnCompact = new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+                { RoutedEvent = UIElement.PreviewMouseLeftButtonDownEvent, Source = row.Inlines.OfType<Run>().First() };
+            editor.RaiseEvent(clickOnCompact);
             settle();
-            Assert(Height() == fitsAll && scroller.ScrollableHeight < .02 && chrome.BarsVisible,
-                "entering the editor from compact reading expands to fit the existing text");
+            Assert(clickOnCompact.Handled && Height() == fitsAll && scroller.ScrollableHeight < .02 &&
+                   chrome.BarsVisible && editor.Selection.IsEmpty,
+                "clicking a compact note expands it without starting a drag-selection across moved text");
 
             slider.Value = 25;
             settle();
