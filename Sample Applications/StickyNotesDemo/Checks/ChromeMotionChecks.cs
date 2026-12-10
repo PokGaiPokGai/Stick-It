@@ -208,6 +208,91 @@ internal static partial class Checks
                 "toolbar transitions preserve the same formatted document and saved text");
         }
         finally { note.DisposeWindow(); }
+
+        TestSheetExpansionMotion();
+    }
+
+    private static void TestSheetExpansionMotion()
+    {
+        var markdown = string.Join("\n\n", Enumerable.Range(1, 24).Select(i => $"第 {i} 段长文内容，用于测试展开与收起动效。"));
+        var note = new Window2(new NoteData { Markdown = markdown });
+        try
+        {
+            var chrome = (NoteChrome)note.Content;
+            var editor = Find<RichTextBox>(chrome);
+            var body = (Grid)VisualTreeHelper.GetParent(editor);
+            var paper = (Border)VisualTreeHelper.GetParent(VisualTreeHelper.GetParent(body));
+            body.Children.Remove(editor);
+            var probe = new LayoutProbe { Child = editor };
+            body.Children.Insert(0, probe);
+
+            const int width = 320, hostHeight = 520;
+            var size = new Size(width, hostHeight);
+            chrome.Measure(size);
+            chrome.Arrange(new Rect(size));
+            chrome.UpdateLayout();
+
+            var before = (probe.Measures, probe.Arranges);
+            var completedCount = 0;
+            chrome.AnimateSheet(new NoteChrome.SheetTransition(
+                StartTop: 88, StartBottom: 248,
+                EndTop: 0, EndBottom: hostHeight,
+                StartPaperOffset: 60, EndPaperOffset: 0,
+                StartReveal: 0, EndReveal: 1,
+                EndEditing: true,
+                Completed: () => completedCount++), 220);
+
+            var expandClock = Slide(chrome);
+            Assert(expandClock != null && chrome.IsHeightAnimating, "long-note expansion starts a unified GPU sheet clock");
+            Sample(chrome, expandClock, 0);
+            Assert(Math.Abs(chrome.SurfaceBounds.Top - 88) < .1 && Math.Abs(chrome.SurfaceBounds.Bottom - 248) < .1 &&
+                   Math.Abs(chrome.PaperOffsetY - 60) < .1 && paper.Clip != null,
+                "frame 0 of expansion preserves the exact compact paper position and clips overflowing lines");
+
+            var previousHeight = chrome.SurfaceBounds.Height;
+            var previousOffset = chrome.PaperOffsetY;
+            for (int i = 1; i <= 5; i++)
+            {
+                Sample(chrome, expandClock, i / 6.0);
+                var currentHeight = chrome.SurfaceBounds.Height;
+                var currentOffset = chrome.PaperOffsetY;
+                Assert(currentHeight > previousHeight && currentOffset < previousOffset,
+                    $"expansion frame {i} smoothly unfurls the sheet and glides paper toward its target ({previousHeight:F1}->{currentHeight:F1})");
+                previousHeight = currentHeight;
+                previousOffset = currentOffset;
+            }
+            Assert((probe.Measures, probe.Arranges) == before,
+                "sheet expansion performs zero editor layout passes across animation frames");
+
+            // Reverse mid-flight into a collapse before the expand completes.
+            var reverseTop = chrome.SurfaceBounds.Top;
+            var reverseBottom = chrome.SurfaceBounds.Bottom;
+            var reverseOffset = chrome.PaperOffsetY;
+            var reverseReveal = chrome.CurrentReveal;
+            var collapseCompleted = 0;
+            chrome.AnimateSheet(new NoteChrome.SheetTransition(
+                StartTop: reverseTop, StartBottom: reverseBottom,
+                EndTop: 88, EndBottom: 248,
+                StartPaperOffset: reverseOffset, EndPaperOffset: 60,
+                StartReveal: reverseReveal, EndReveal: 0,
+                EndEditing: false,
+                Completed: () => collapseCompleted++), 190);
+            Assert(completedCount == 0, "reversing mid-flight cancels the superseded transition without invoking its completion callback");
+
+            var collapseClock = Slide(chrome);
+            Sample(chrome, collapseClock, 0);
+            Assert(Math.Abs(chrome.SurfaceBounds.Top - reverseTop) < .1 &&
+                   Math.Abs(chrome.SurfaceBounds.Bottom - reverseBottom) < .1,
+                "mid-flight reversal begins seamlessly from the live animated sheet bounds");
+            Sample(chrome, collapseClock, .5);
+            Assert(chrome.SurfaceBounds.Height < reverseBottom - reverseTop && chrome.SurfaceBounds.Height > 160,
+                "collapse contracts smoothly back toward the compact reading height");
+            EndSlide(chrome, collapseClock);
+            Assert(collapseCompleted == 1 && completedCount == 0 && !chrome.IsHeightAnimating &&
+                   paper.Clip == null && chrome.PaperOffsetY == 0 && !chrome.BarsVisible,
+                "completing collapse fires its callback once, restores resting geometry and clears the animation clip");
+        }
+        finally { note.DisposeWindow(); }
     }
 
     private sealed class LayoutProbe : Decorator

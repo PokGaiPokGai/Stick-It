@@ -226,10 +226,10 @@ internal static partial class Checks
             int Pixels() => (int)Math.Round(((NoteChrome)note.Content).SurfaceBounds.Height * DesktopIntegration.GetNoteDisplay(handle).Scale);
             void Settle()
             {
-                // Allow WPF's real layout, scrolling, queued fitting and toolbar
-                // animation to finish on this desktop.
+                // Allow WPF's real layout, scrolling, queued fitting and smooth
+                // expand/collapse transitions to finish on this desktop.
                 var frame = new DispatcherFrame();
-                var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(240) };
+                var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(280) };
                 timer.Tick += (_, _) => { timer.Stop(); frame.Continue = false; };
                 timer.Start();
                 Dispatcher.PushFrame(frame);
@@ -541,11 +541,50 @@ internal static partial class Checks
                 $"a reading note can shrink to two lines and keeps the rest scrollable (viewport={editor.ViewportHeight:F2}, line={lineHeight:F2})");
             var clickOnCompact = new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
                 { RoutedEvent = UIElement.PreviewMouseLeftButtonDownEvent, Source = row.Inlines.OfType<Run>().First() };
+            var compactSurfaceHeight = chrome.SurfaceBounds.Height;
             editor.RaiseEvent(clickOnCompact);
+            if (SystemParameters.ClientAreaAnimation)
+            {
+                var expandSlide = Slide(chrome);
+                Assert(expandSlide != null && chrome.IsHeightAnimating,
+                    "clicking a compact long note launches a smooth sheet expansion transition");
+                Sample(chrome, expandSlide, 0);
+                var frame0Height = chrome.SurfaceBounds.Height;
+                Sample(chrome, expandSlide, .5);
+                var midHeight = chrome.SurfaceBounds.Height;
+                Assert(Math.Abs(frame0Height - compactSurfaceHeight) < 2 && midHeight > frame0Height &&
+                       midHeight < fitsAll / display.Scale,
+                    $"compact expansion interpolates smoothly from reading to full height ({frame0Height:F1} -> {midHeight:F1} -> {fitsAll / display.Scale:F1})");
+                EndSlide(chrome, expandSlide);
+            }
             settle();
             Assert(clickOnCompact.Handled && Height() == fitsAll && scroller.ScrollableHeight < .02 &&
-                   chrome.BarsVisible && editor.Selection.IsEmpty,
-                "clicking a compact note expands it without starting a drag-selection across moved text");
+                   chrome.BarsVisible && editor.Selection.IsEmpty && !chrome.IsHeightAnimating,
+                "clicking a compact note expands it smoothly without starting a drag-selection across moved text");
+
+            if (SystemParameters.ClientAreaAnimation)
+            {
+                Invoke(note, "FinishEditing");
+                var collapseSlide = Slide(chrome);
+                Assert(collapseSlide != null && chrome.IsHeightAnimating && Height() == fitsAll,
+                    "leaving a compact long note animates contraction before shrinking the native window");
+                Sample(chrome, collapseSlide, .4);
+                var midCollapse = chrome.SurfaceBounds.Height;
+                Assert(midCollapse < fitsAll / display.Scale && midCollapse > compactSurfaceHeight,
+                    $"compact collapse smoothly contracts the sheet ({midCollapse:F1})");
+                // Re-entering editing mid-collapse reverses smoothly back to full height.
+                Invoke(note, "BeginEditing");
+                var reverseSlide = Slide(chrome);
+                Assert(reverseSlide != null && chrome.IsHeightAnimating,
+                    "re-entering editing mid-collapse reverses smoothly back into expansion");
+                Sample(chrome, reverseSlide, 0);
+                Assert(Math.Abs(chrome.SurfaceBounds.Height - midCollapse) < 2,
+                    "reversal starts from the live mid-collapse height without jumping");
+                EndSlide(chrome, reverseSlide);
+                settle();
+                Assert(Height() == fitsAll && !editor.IsReadOnly && chrome.BarsVisible,
+                    "completing the reversal restores the full editing note cleanly");
+            }
 
             slider.Value = 25;
             settle();
