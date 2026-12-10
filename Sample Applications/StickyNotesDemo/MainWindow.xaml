@@ -106,7 +106,7 @@
             <TextBlock x:Name="PageTitle" Grid.Row="1" Text="便笺" FontSize="{DynamicResource FontSize22}" FontWeight="Bold" Margin="11,0,0,0" VerticalAlignment="Center"/>
             <Grid x:Name="NotesPage" Grid.Row="2">
                 <Grid.RowDefinitions><RowDefinition Height="Auto" MinHeight="40"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-            <Border Background="#EFEFEF" Margin="11,3,11,5">
+            <Border Background="#F2F2F2" CornerRadius="6" Margin="11,3,11,5">
                 <Grid>
                     <TextBox x:Name="SearchBox" Margin="11,0,34,0" VerticalContentAlignment="Center" Background="Transparent" BorderThickness="0" FontSize="{DynamicResource FontSize13}" TextChanged="SearchChanged"/>
                     <TextBlock x:Name="SearchHint" Text="搜索… (Ctrl+F)" Margin="11,0,0,0" Foreground="#777777" VerticalAlignment="Center" IsHitTestVisible="False"/>
@@ -128,7 +128,7 @@
                     </ScrollViewer.Resources>
                     <ItemsControl x:Name="NoteList" HorizontalContentAlignment="Stretch">
                         <ItemsControl.ItemTemplate><DataTemplate>
-                            <Button Background="{Binding Background}" BorderThickness="0" Padding="0" Margin="0,0,0,8" HorizontalContentAlignment="Stretch" Click="OpenCard" Tag="{Binding Note}" ContextMenuOpening="CardContextMenuOpening">
+                            <Button Background="{Binding Background}" BorderThickness="0" Padding="0" Margin="0,0,0,9" HorizontalContentAlignment="Stretch" Click="OpenCard" Tag="{Binding Note}" ContextMenuOpening="CardContextMenuOpening">
                                 <Button.ContextMenu><ContextMenu>
                                     <MenuItem x:Name="ToggleOpenCardItem" Header="在桌面显示" Click="ToggleOpenCard"/>
                                     <MenuItem x:Name="CardPaletteItem" StaysOpenOnClick="True"/>
@@ -139,22 +139,31 @@
                                     <MenuItem Header="删除便签" Click="DeleteCard"/>
                                 </ContextMenu></Button.ContextMenu>
                                 <Button.Template><ControlTemplate TargetType="Button">
-                                    <Border Background="{TemplateBinding Background}" CornerRadius="2"><ContentPresenter/></Border>
+                                    <Border x:Name="CardSurface" Background="{TemplateBinding Background}" CornerRadius="6">
+                                        <Grid>
+                                            <ContentPresenter/>
+                                            <Border x:Name="HoverOverlay" CornerRadius="6" Background="Transparent" IsHitTestVisible="False"/>
+                                        </Grid>
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsMouseOver" Value="True">
+                                            <Setter TargetName="HoverOverlay" Property="Background" Value="#0A000000"/>
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
                                 </ControlTemplate></Button.Template>
                                 <Grid MinHeight="58">
                                     <Grid.RowDefinitions><RowDefinition Height="Auto" MinHeight="23"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                                    <FlowDocumentScrollViewer Grid.Row="1" Document="{Binding Preview}" Margin="15,0,15,15"
+                                    <FlowDocumentScrollViewer Grid.Row="1" Document="{Binding Preview}" Margin="15,0,15,14"
                                                               LayoutTransform="{DynamicResource DocumentTextScale}"
                                                               MaxHeight="120" VerticalAlignment="Top"
                                                               IsToolBarVisible="False" IsHitTestVisible="False" Focusable="False"
                                                               HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Hidden"
                                                               Background="Transparent" BorderThickness="0" Padding="0"/>
-                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,8,9,2">
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,8,10,2">
                                         <Ellipse Width="6" Height="6" Fill="#7A7A7A" Margin="0,0,5,0" VerticalAlignment="Center"
                                                  Visibility="{Binding OpenIndicatorVisibility}" ToolTip="正在桌面显示"/>
-                                        <TextBlock Text="{Binding Time}" FontSize="{DynamicResource FontSize9}" Foreground="#555555" VerticalAlignment="Center"/>
+                                        <TextBlock Text="{Binding Time}" FontSize="{DynamicResource FontSize9}" Foreground="#666666" VerticalAlignment="Center"/>
                                     </StackPanel>
-                                    <Polygon Grid.RowSpan="2" Points="0,14 0,0 14,0" Width="14" Height="14" Fill="#18000000" HorizontalAlignment="Right" VerticalAlignment="Bottom"/>
                                 </Grid>
                             </Button>
                         </DataTemplate></ItemsControl.ItemTemplate>

@@ -105,8 +105,8 @@ internal static partial class Checks
                         if (mask[i + 3] == 255 && !pixels.AsSpan(i, 4).SequenceEqual(mask.AsSpan(i, 4)))
                             throw new Exception($"The sheet changed color at ({x}, {y}).");
                     }
-                var text = new byte[(width - 36) * 4 * (paperHeight - 14)];
-                picture.CopyPixels(new Int32Rect(17, top + 7, width - 36, paperHeight - 14), text, (width - 36) * 4, 0);
+                var text = new byte[(width - 40) * 4 * (paperHeight - 24)];
+                picture.CopyPixels(new Int32Rect(20, top + 12, width - 40, paperHeight - 24), text, (width - 40) * 4, 0);
                 bodyPixels ??= text;
                 if (!text.SequenceEqual(bodyPixels)) throw new Exception("A text pixel changed during the toolbar transition.");
                 if (captureButtons)

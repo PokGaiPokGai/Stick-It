@@ -17,17 +17,17 @@
             <Setter.Value>
                 <ControlTemplate TargetType="Thumb">
                     <Grid Background="Transparent">
-                        <Border x:Name="Grip" Width="4" Margin="0,2" CornerRadius="2"
-                                Background="#55383838" HorizontalAlignment="Center"/>
+                        <Border x:Name="Grip" Width="4" Margin="0,2,2,2" CornerRadius="2"
+                                Background="#48383838" HorizontalAlignment="Right"/>
                     </Grid>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="Grip" Property="Width" Value="6"/>
-                            <Setter TargetName="Grip" Property="Background" Value="#80383838"/>
+                            <Setter TargetName="Grip" Property="Width" Value="5.5"/>
+                            <Setter TargetName="Grip" Property="Background" Value="#78383838"/>
                         </Trigger>
                         <Trigger Property="IsDragging" Value="True">
-                            <Setter TargetName="Grip" Property="Width" Value="6"/>
-                            <Setter TargetName="Grip" Property="Background" Value="#A6383838"/>
+                            <Setter TargetName="Grip" Property="Width" Value="5.5"/>
+                            <Setter TargetName="Grip" Property="Background" Value="#9E383838"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -37,7 +37,7 @@
     <Style TargetType="ScrollBar">
         <Style.Triggers>
             <Trigger Property="Orientation" Value="Vertical">
-                <Setter Property="Width" Value="10"/>
+                <Setter Property="Width" Value="14"/>
                 <Setter Property="MinWidth" Value="0"/>
                 <Setter Property="Focusable" Value="False"/>
                 <Setter Property="Background" Value="Transparent"/>

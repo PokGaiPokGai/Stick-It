@@ -23,13 +23,13 @@ internal static partial class Checks
         var note = new EditorSession("## 字");
         note.End(note.Body());
         note.Key(Key.Back);
-        Assert(note.Body().FontSize == 22 && note.Markdown == "## ", "Backspace on the last heading character keeps the heading format");
+        Assert(note.Body().FontSize == MarkdownView.HeadingSize(2) && note.Markdown == "## ", "Backspace on the last heading character keeps the heading format");
         note.Key(Key.Back);
         Assert(note.Body().FontSize == 14 && note.Markdown == "", "a second Backspace on an empty heading returns to body text");
         note.Key(Key.Z, ModifierKeys.Control);
-        Assert(note.Body().FontSize == 22 && note.Markdown == "## ", "undo restores the empty heading");
+        Assert(note.Body().FontSize == MarkdownView.HeadingSize(2) && note.Markdown == "## ", "undo restores the empty heading");
         note.Key(Key.Z, ModifierKeys.Control);
-        Assert(note.Body().FontSize == 22 && note.Markdown == "## 字",
+        Assert(note.Body().FontSize == MarkdownView.HeadingSize(2) && note.Markdown == "## 字",
                $"undo restores heading content and its block format together (size={note.Body().FontSize}, saved={note.Markdown}, text={note.Window.PlainText})");
         note.Key(Key.Z, ControlShift);
         note.Key(Key.Z, ControlShift);
@@ -396,15 +396,11 @@ internal static partial class Checks
         }
         finally { note.Window.DisposeWindow(); }
 
-        // Per-note AlwaysOnTop pin toggle and nested folded heading persistence round-trip through NoteStore.
+        // Nested folded heading persistence round-trips through NoteStore.
         var store = new NoteStore(Path.Combine(temp, "ux-persist"));
         var persisted = new EditorSession("# 一节\n\n说明\n\n## 子节\n\n- [x] 已完成\n\n# 二节\n\n结尾");
         try
         {
-            var editor = (NoteEditor)persisted.Editor;
-            persisted.Window.SetAlwaysOnTop(false);
-            Assert(!persisted.Window.Topmost && !persisted.Window.Data.AlwaysOnTop,
-                "unpinning a note updates Topmost and its saved flag");
             Invoke(persisted.Window, "ToggleFoldAndSave", persisted.Body(2));
             Invoke(persisted.Window, "ToggleFoldAndSave", persisted.Body(0));
             Assert(persisted.Window.Data.FoldedHeadings is [0, 1],
@@ -418,10 +414,10 @@ internal static partial class Checks
         try
         {
             var reopenedEditor = Find<NoteEditor>((DependencyObject)reopenedNote.Content);
-            Assert(!reopenedNote.Topmost && !reopenedNote.Data.AlwaysOnTop &&
+            Assert(reopenedNote.Topmost &&
                    NoteEditor.IsHeadingFolded((Paragraph)reopenedEditor.Document.Blocks.FirstBlock) &&
                    !reopenedEditor.CanUndo,
-                "reopening restores the unpinned flag and nested fold state without polluting undo history");
+                "reopening keeps notes pinned and restores nested fold state without polluting undo history");
             reopenedEditor.ToggleHeadingFold((Paragraph)reopenedEditor.Document.Blocks.FirstBlock);
             var subheading = reopenedEditor.Document.Blocks.OfType<Paragraph>().ElementAt(2);
             Assert(NoteEditor.IsHeadingFolded(subheading), "expanding the restored outer fold preserves the restored inner fold");
@@ -777,7 +773,7 @@ internal static partial class Checks
         {
             var editorExtra = Spacing(note.Editor.Document) - Spacing(plain.Editor.Document);
             var previewExtra = PreviewSpacing(note.Window) - PreviewSpacing(plain.Window);
-            Assert(editorExtra is > 0 and < 8 && previewExtra is > 0 and < 10,
+            Assert(editorExtra is > 0 and < 14 && previewExtra is > 0 and < 14,
                 $"the divider adds the rule and spacing without a body line (editor={editorExtra:F2}, preview={previewExtra:F2})");
         }
         finally { plain.Window.DisposeWindow(); }

@@ -5,6 +5,7 @@ using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
+using System.Windows.Media;
 
 namespace StickyNotesDemo;
 
@@ -12,11 +13,13 @@ internal static class NoteLists
 {
     internal enum Kind { Bullets, Numbers, Tasks }
 
-    internal const double TaskWidth = 20;
-    internal const double TaskGap = 5;
+    internal const double TaskWidth = 18;
+    internal const double TaskGap = 6;
     private static readonly Thickness BodyMargin = new(0, 0, 0, 8);
-    private static readonly Thickness ItemMargin = new(0, 0, 0, 4);
-    private static Thickness ListPadding(Kind kind) => new(kind == Kind.Bullets ? 16 : 26, 0, 0, 0);
+    private static readonly Thickness ItemMargin = new(0, 0, 0, 5);
+    private static readonly Brush CompletedTaskForeground = CreateCompletedBrush();
+    private static Brush CreateCompletedBrush() { var b = new SolidColorBrush(Color.FromRgb(124, 124, 124)); b.Freeze(); return b; }
+    private static Thickness ListPadding(Kind kind) => new(kind == Kind.Bullets ? 18 : 24, 0, 0, 0);
     private static readonly DependencyProperty TaskCompletedProperty = DependencyProperty.RegisterAttached(
         "TaskCompleted", typeof(bool), typeof(NoteLists), new PropertyMetadata(false));
     internal static readonly Style ParagraphStyle = new(typeof(Paragraph))
@@ -28,7 +31,11 @@ internal static class NoteLists
             {
                 Property = TaskCompletedProperty,
                 Value = true,
-                Setters = { new Setter(Paragraph.TextDecorationsProperty, TextDecorations.Strikethrough) }
+                Setters =
+                {
+                    new Setter(Paragraph.TextDecorationsProperty, TextDecorations.Strikethrough),
+                    new Setter(Paragraph.ForegroundProperty, CompletedTaskForeground)
+                }
             }
         }
     };
@@ -44,7 +51,7 @@ internal static class NoteLists
     internal static List Create(Kind kind, int startIndex = 1) => new()
     {
         MarkerStyle = Marker(kind), StartIndex = startIndex,
-        Margin = new Thickness(0), Padding = ListPadding(kind), MarkerOffset = 4
+        Margin = new Thickness(0), Padding = ListPadding(kind), MarkerOffset = 6
     };
 
     private static TextMarkerStyle Marker(Kind kind) => kind switch
@@ -269,9 +276,9 @@ internal static class NoteLists
         }
     }
 
-    internal static void Normalize(FlowDocument document) => NormalizeBlocks(document.Blocks, inList: false);
+    internal static void Normalize(FlowDocument document) => NormalizeBlocks(document.Blocks, inList: false, inCell: false);
 
-    private static void NormalizeBlocks(BlockCollection blocks, bool inList)
+    private static void NormalizeBlocks(BlockCollection blocks, bool inList, bool inCell)
     {
         // A pasted Markdown list can alternate checkboxes and bullets. Each
         // run gets its own marker style and the inset for that marker type.
@@ -292,8 +299,12 @@ internal static class NoteLists
         }
 
         List previous = null;
-        foreach (var block in blocks.ToArray())
+        var isFirst = true;
+        var listItems = blocks.ToArray();
+        for (var index = 0; index < listItems.Length; index++)
         {
+            var block = listItems[index];
+            var isLast = index == listItems.Length - 1;
             if (block is List list)
             {
                 var kind = KindOf(list);
@@ -308,32 +319,45 @@ internal static class NoteLists
                     blocks.Remove(list);
                     list = previous;
                 }
-                list.Margin = new Thickness(0);
+                list.Margin = inList ? new Thickness(0, 2, 0, 0) : new Thickness(0, 0, 0, isLast && inCell ? 0 : 4);
                 list.Padding = ListPadding(kind);
-                list.MarkerOffset = 4;
+                list.MarkerOffset = 6;
                 foreach (var item in list.ListItems.ToArray())
                 {
                     if (item.Blocks.FirstBlock is Paragraph line) SetTask(line, kind == Kind.Tasks);
                     item.Margin = new Thickness(0);
                     item.Padding = new Thickness(0);
-                    NormalizeBlocks(item.Blocks, inList: true);
+                    NormalizeBlocks(item.Blocks, inList: true, inCell: inCell);
                 }
                 previous = list;
+                isFirst = false;
                 continue;
             }
 
             previous = null;
             switch (block)
             {
-                case Paragraph paragraph when MarkdownView.FormatOf(paragraph) is not MarkdownView.CodeBlockInfo:
-                    var margin = inList ? ItemMargin : BodyMargin;
-                    // FlowDocument collapses adjacent margins. Build on the regular paragraph gap.
-                    paragraph.Margin = MarkdownView.HeadingLevel(paragraph) switch
+                case Paragraph paragraph when MarkdownView.FormatOf(paragraph) is MarkdownView.CodeBlockInfo:
+                    paragraph.Margin = new Thickness(0, isFirst && !inList ? 0 : 4, 0, isLast && inCell ? 0 : 10);
+                    break;
+                case Paragraph paragraph:
+                    var margin = inCell && isLast ? new Thickness(0) : inList ? ItemMargin : BodyMargin;
+                    var level = MarkdownView.HeadingLevel(paragraph);
+                    var top = isFirst && !inList ? 0 : level switch
                     {
-                        1 => new Thickness(0, margin.Bottom + 4, 0, margin.Bottom + 2),
-                        2 => new Thickness(0, margin.Bottom, 0, margin.Bottom),
-                        _ => margin
+                        1 => 14,
+                        2 => 12,
+                        >= 3 => 9,
+                        _ => 0
                     };
+                    var bottom = level switch
+                    {
+                        1 => 6,
+                        2 => 5,
+                        >= 3 => 4,
+                        _ => margin.Bottom
+                    };
+                    paragraph.Margin = new Thickness(0, top, 0, inCell && isLast ? 0 : bottom);
                     paragraph.Padding = new Thickness(0);
                     var task = paragraph.Parent is ListItem item && item.Blocks.FirstBlock == paragraph &&
                                TaskOf(paragraph) != null;
@@ -342,13 +366,16 @@ internal static class NoteLists
                         paragraph.TextIndent = 0;
                     break;
                 case Section section:
-                    NormalizeBlocks(section.Blocks, inList);
+                    section.Margin = new Thickness(0, isFirst && !inList ? 0 : 4, 0, isLast && inCell ? 0 : 10);
+                    NormalizeBlocks(section.Blocks, inList, inCell: true);
                     break;
                 case Table table:
+                    table.Margin = new Thickness(0, isFirst && !inList ? 0 : 4, 0, isLast && inCell ? 0 : 10);
                     foreach (var cell in table.RowGroups.SelectMany(group => group.Rows).SelectMany(row => row.Cells).ToArray())
-                        NormalizeBlocks(cell.Blocks, inList: false);
+                        NormalizeBlocks(cell.Blocks, inList: false, inCell: true);
                     break;
             }
+            isFirst = false;
         }
     }
 }

@@ -71,8 +71,13 @@ internal sealed partial class NoteEditor
                     }
                     break;
                 case InlineStyle.Code:
-                    Selection.ApplyPropertyValue(TextElement.FontFamilyProperty, remove ? Document.FontFamily : CodeFont);
-                    Selection.ApplyPropertyValue(TextElement.BackgroundProperty, remove ? Brushes.Transparent : InlineCodeBackground);
+                    foreach (var range in ranges)
+                    {
+                        var baseSize = range.Start.Paragraph?.FontSize ?? Document.FontSize;
+                        range.ApplyPropertyValue(TextElement.FontFamilyProperty, remove ? Document.FontFamily : CodeFont);
+                        range.ApplyPropertyValue(TextElement.FontSizeProperty, remove ? baseSize : InlineCodeSize(baseSize));
+                        range.ApplyPropertyValue(TextElement.BackgroundProperty, remove ? Brushes.Transparent : InlineCodeBackground);
+                    }
                     break;
             }
         });
@@ -118,8 +123,11 @@ internal sealed partial class NoteEditor
         if (marks.HasFlag(InlineStyle.Underline)) decorations.Add(TextDecorations.Underline);
         if (marks.HasFlag(InlineStyle.Strike)) decorations.Add(TextDecorations.Strikethrough);
         Selection.ApplyPropertyValue(Inline.TextDecorationsProperty, decorations);
+        var baseSize = Selection.Start.Paragraph?.FontSize ?? Document.FontSize;
         Selection.ApplyPropertyValue(TextElement.FontFamilyProperty,
             marks.HasFlag(InlineStyle.Code) ? CodeFont : Document.FontFamily);
+        if (marks.HasFlag(InlineStyle.Code))
+            Selection.ApplyPropertyValue(TextElement.FontSizeProperty, InlineCodeSize(baseSize));
         Selection.ApplyPropertyValue(TextElement.BackgroundProperty,
             marks.HasFlag(InlineStyle.Code) ? InlineCodeBackground : Brushes.Transparent);
     }

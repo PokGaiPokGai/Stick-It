@@ -257,7 +257,6 @@ internal static partial class Checks
             {
                 Markdown = "## 可撤销删除",
                 Color = "#E4F2D5",
-                AlwaysOnTop = false,
                 IsOpen = true
             });
             Invoke(library, "RefreshList");
@@ -296,8 +295,8 @@ internal static partial class Checks
             Invoke(library, "RefreshList");
             var recovered = list.Items.Cast<NoteCard>().Single().Note;
             Assert(undoBar.Visibility == Visibility.Collapsed && recovered.Data.Markdown == "## 可撤销删除" &&
-                   recovered.Data.Color == "#E4F2D5" && !recovered.Data.AlwaysOnTop,
-                "undoing deletion restores the note with its content, color and pin preference");
+                   recovered.Data.Color == "#E4F2D5",
+                "undoing deletion restores the note with its content and color");
         }
         finally
         {

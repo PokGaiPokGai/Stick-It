@@ -177,7 +177,7 @@ internal static partial class Checks
     static void TestMarkdown()
     {
         var doc=MarkdownView.Render("# Heading\n\n**bold** *italic* ~~strike~~ `code` [site](https://example.com)\n\n- [x] done\n- [ ] todo\n\n> quote\n\n```cs\nvar x = 1;\n```\n\n| A | B |\n|---|---|\n| 1 | 2 |");
-        Assert(doc.Blocks.FirstBlock is Paragraph p && p.FontSize==26,"Markdown heading renders");
+        Assert(doc.Blocks.FirstBlock is Paragraph p && p.FontSize==MarkdownView.HeadingSize(1),"Markdown heading renders");
         var taskList = doc.Blocks.OfType<System.Windows.Documents.List>().Single();
         var firstTask = (CheckBox)((InlineUIContainer)((Paragraph)taskList.ListItems.FirstListItem.Blocks.FirstBlock).Inlines.FirstInline).Child;
         Assert(firstTask.IsChecked == true, "Markdown task list renders a checked task");
@@ -275,7 +275,7 @@ internal static partial class Checks
         Render(noteSurface,noteWidth,hostHeight,Path.Combine(output,"note-editing-preview.png"));
         var editingBounds = BodyBounds();
         var footerTop = footer.TranslatePoint(new Point(), noteSurface).Y;
-        Assert(readingBounds.Top == NoteChrome.BarHeight + 7 && readingBounds.Top == hostHeight - readingBounds.Bottom &&
+        Assert(readingBounds.Top == NoteChrome.BarHeight + 12 && readingBounds.Top == hostHeight - readingBounds.Bottom &&
                readingBounds == editingBounds, "the paper keeps the same text rectangle and equal insets in both modes");
         Assert(footerTop == hostHeight - NoteChrome.BarHeight, "the formatting controls share the bottom edge of the sheet");
         Assert(!editor.IsReadOnly && ReferenceEquals(document, editor.Document) && ((NoteChrome)noteSurface).BarsVisible, "editing keeps the formatted document and shows bottom tools");
@@ -365,7 +365,7 @@ internal static partial class Checks
         PressSpace(drain: false);
         Type("标题");
         DrainInput();
-        Assert(note.PlainText == "标题" && ((Paragraph)editor.Document.Blocks.FirstBlock).FontSize == 22,
+        Assert(note.PlainText == "标题" && ((Paragraph)editor.Document.Blocks.FirstBlock).FontSize == MarkdownView.HeadingSize(2),
                $"queued WPF typing and Space turn the prefix into a heading (text={note.PlainText}, size={((Paragraph)editor.Document.Blocks.FirstBlock).FontSize}, readOnly={editor.IsReadOnly}, modifiers={Keyboard.Modifiers})");
         EnterText("已有文字 **粗体**");
         PressSpace(drain: false);

@@ -238,7 +238,7 @@ internal static partial class Checks
             {
                 var d = DesktopIntegration.GetNoteDisplay(handle);
                 var extra = editor.ViewportHeight - editor.ExtentHeight;
-                var minViewport = Math.Ceiling(160 * d.Scale) / d.Scale - 14;
+                var minViewport = Math.Ceiling(160 * d.Scale) / d.Scale - 24;
                 Assert(extra >= -0.02 && Math.Abs(editor.ViewportHeight - Math.Max(minViewport, editor.ExtentHeight)) < 2 &&
                        (thumb.Opacity == 0 || !thumb.IsVisible) &&
                        d.Bounds.Top >= d.Work.Top && d.Bounds.Bottom <= d.Work.Bottom,
@@ -263,19 +263,19 @@ internal static partial class Checks
             var row = (Paragraph)editor.Document.Blocks.FirstBlock;
             var run = row.Inlines.OfType<Run>().First();
             var moreLines = new Span();
-            for (int i = 0; i < 5; i++)
+            for (int i = 0; i < 4; i++)
             {
                 moreLines.Inlines.Add(new LineBreak());
                 moreLines.Inlines.Add(new Run("追加一行"));
             }
             row.Inlines.Add(moreLines);
             Settle();
-            Fits("six lines fit in the editing window with no scrollbar");
-            Assert(Pixels() == editHeight, "six lines still fit inside the minimum body with both bars fully expanded");
+            Fits("five lines fit in the editing window with no scrollbar");
+            Assert(Pixels() == editHeight, "five lines still fit inside the minimum body with both bars fully expanded");
             font.Value = 200;
             Settle();
             var largeHeight = Pixels();
-            Assert(largeHeight > editHeight && Math.Abs(largeHeight - 2 * bars - (2 * editor.ExtentHeight + 14) * screen.Scale) <= 1.01 &&
+            Assert(largeHeight > editHeight && Math.Abs(largeHeight - 2 * bars - (2 * editor.ExtentHeight + 24) * screen.Scale) <= 1.01 &&
                    scroll.ScrollableHeight < .02 && thumb.Opacity == 0,
                 $"200% text refits a 200-wide editing note to its last line without a scrollbar ({largeHeight}px)");
             Invoke(note, "FinishEditing");
@@ -427,8 +427,8 @@ internal static partial class Checks
                 if (!paste.CommandCancelled) throw new Exception("The formatted paste did not reach the editor.");
                 Settle();
             }
-            var lineHeight = run.ContentStart.GetCharacterRect(LogicalDirection.Forward).Height;
-            var rows = (int)Math.Floor((d.AvailablePaperHeight - 14) / lineHeight);
+            var lineHeight = Math.Max(run.ContentStart.GetCharacterRect(LogicalDirection.Forward).Height, MarkdownView.BodyLineHeight);
+            var rows = (int)Math.Floor((d.AvailablePaperHeight - 24) / lineHeight);
             PasteLines(rows);
             Fits("a formatted Markdown paste just under one screen remains fully visible");
             Assert(d.Work.Bottom - d.Work.Top - Pixels() < 2 * lineHeight * d.Scale,
@@ -507,7 +507,7 @@ internal static partial class Checks
             var chrome = (NoteChrome)note.Content;
             var limited = display with { HeightLimitPercent = 25 };
             var row = (Paragraph)editor.Document.Blocks.FirstBlock;
-            var lineHeight = row.ContentStart.GetCharacterRect(LogicalDirection.Forward).Height;
+            var lineHeight = Math.Max(row.ContentStart.GetCharacterRect(LogicalDirection.Forward).Height, MarkdownView.BodyLineHeight);
             int lines = (int)Math.Ceiling((Math.Max(limited.AvailablePaperHeight, display.PaperHeight(reserved)) + 35) / lineHeight);
             var added = new Span();
             for (int i = 0; i < lines; i++) { added.Inlines.Add(new LineBreak()); added.Inlines.Add(new Run("追加一行")); }
@@ -552,7 +552,7 @@ internal static partial class Checks
             var document = editor.Document;
             editor.CaretPosition = row.ContentEnd.GetInsertionPosition(LogicalDirection.Backward);
             var caret = editor.CaretPosition;
-            var compact = display.WindowHeight(4 * lineHeight + 14, minimumPaperHeight: 0);
+            var compact = display.WindowHeight(4 * lineHeight + 24, minimumPaperHeight: 0);
             Resize(6, compact);
             var caretRect = editor.CaretPosition.GetCharacterRect(editor.CaretPosition.LogicalDirection);
             Assert(Height() == compact && data.CompactHeight == display.PaperHeight(compact) && ReferenceEquals(editor.Document, document) &&
@@ -700,7 +700,7 @@ internal static partial class Checks
             settle();
             var growth = Height() - heightBefore;
             Assert(heightBefore == compact && growth > 0 && Math.Abs(growth - (editor.ExtentHeight - extentBefore) * 1.2 * display.Scale) <= 1.01,
-                "typing after folding still grows a manually shortened editor at 120 percent scale");
+                $"typing after folding still grows a manually shortened editor at 120 percent scale (heightBefore={heightBefore}, compact={compact}, growth={growth}, extentBefore={extentBefore:F2}, extentAfter={editor.ExtentHeight:F2}, scale={display.Scale:F2})");
             var editedHeight = Height();
             editor.ToggleHeadingFold(heading);
             settle();

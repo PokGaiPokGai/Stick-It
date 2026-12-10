@@ -43,7 +43,7 @@ internal static partial class Checks
             var chip = Color.FromRgb((byte)Math.Round(paper.R * paperBrightness),
                 (byte)Math.Round(paper.G * paperBrightness), (byte)Math.Round(paper.B * paperBrightness));
             var chipLuminance = Luminance(chip) + .05;
-            return (Luminance(paper) + .05) / chipLuminance is >= 1.7 and <= 2.0 && chipLuminance / inkLuminance >= 6;
+            return (Luminance(paper) + .05) / chipLuminance is >= 1.25 and <= 1.45 && chipLuminance / inkLuminance >= 8;
         }), "the inline background remains distinct from every paper color while keeping dark text legible");
 
         var previewRow = (Paragraph)((List)note.CreatePreview().Blocks.LastBlock).ListItems.FirstListItem.Blocks.FirstBlock;

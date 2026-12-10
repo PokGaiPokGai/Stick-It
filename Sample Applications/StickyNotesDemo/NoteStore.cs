@@ -26,7 +26,6 @@ public sealed class NoteData
     public double? ManualMinimumHeight { get; set; }
     public double? CompactHeight { get; set; }
     public bool IsOpen { get; set; } = true;
-    public bool AlwaysOnTop { get; set; } = true;
     public int[] FoldedHeadings { get; set; }
 }
 

@@ -166,9 +166,9 @@ public partial class MainWindow : Window
     {
         var note=new Window2(data); notes.Add(note);
         IntPtr visibleHandle = IntPtr.Zero;
-        void SyncPinnedOrder()
+        note.IsVisibleChanged += (_, _) =>
         {
-            if (note.IsVisible && note.Data.AlwaysOnTop)
+            if (note.IsVisible)
             {
                 visibleHandle = new WindowInteropHelper(note).Handle;
                 visibleNotes.Add(visibleHandle);
@@ -179,9 +179,7 @@ public partial class MainWindow : Window
                 visibleNotes.Remove(visibleHandle);
                 if (visibleNotes.Count == 0) noteOrderTimer.Stop();
             }
-        }
-        note.IsVisibleChanged += (_, _) => SyncPinnedOrder();
-        note.AlwaysOnTopChanged += SyncPinnedOrder;
+        };
         note.SetTextScale((ScaleTransform)Resources["DocumentTextScale"]);
         note.SetHeightLimit(settings.NoteHeightLimitPercent);
         note.Changed+=QueueSave;

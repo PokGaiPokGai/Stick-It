@@ -18,12 +18,31 @@ public static class MarkdownView
     private static readonly MarkdownPipeline Pipeline = new MarkdownPipelineBuilder().UsePipeTables().UseTaskLists()
         .UseEmphasisExtras().UsePreciseSourceLocation().Build();
     private static readonly Regex BlankInlineMarkup = new(@"\A(?:\s|<br>|</?(?:strong|em|u|s)>)*\z", RegexOptions.NonBacktracking);
-    private static readonly double[] HeadingSizes = [26, 22, 19, 17, 15, 14];
+    private static readonly double[] HeadingSizes = [20, 17, 15.5, 14.5, 14, 13.5];
+    private static readonly double[] HeadingLineHeights = [28, 25, 23, 22, 22, 21];
+    internal const double BodyFontSize = 14;
+    internal const double BodyLineHeight = 22;
     private static readonly DependencyProperty ParagraphFormatProperty = DependencyProperty.RegisterAttached(
         "ParagraphFormat", typeof(object), typeof(MarkdownView),
         new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsMeasure));
-    internal static readonly FontFamily CodeFont = new("Consolas");
-    internal static readonly Brush InlineCodeBackground = new SolidColorBrush(Color.FromArgb(64, 0, 0, 0));
+    internal static readonly FontFamily BodyFont = new("Segoe UI, Microsoft YaHei UI");
+    internal static readonly FontFamily CodeFont = new("Consolas, Microsoft YaHei UI");
+    internal static readonly Brush BodyForeground = Freeze(new SolidColorBrush(Color.FromRgb(40, 40, 40)));
+    internal static readonly Brush HeadingForeground = Freeze(new SolidColorBrush(Color.FromRgb(26, 26, 26)));
+    private static readonly Brush SubtleHeadingForeground = Freeze(new SolidColorBrush(Color.FromRgb(82, 82, 82)));
+    private static readonly Brush QuoteForeground = Freeze(new SolidColorBrush(Color.FromRgb(86, 86, 86)));
+    private static readonly Brush LinkForeground = Freeze(new SolidColorBrush(Color.FromRgb(27, 94, 191)));
+    internal static readonly Brush InlineCodeBackground = Freeze(new SolidColorBrush(Color.FromArgb(30, 0, 0, 0)));
+    private static readonly Brush CodeBlockBackground = Freeze(new SolidColorBrush(Color.FromArgb(18, 0, 0, 0)));
+    private static readonly Brush CodeBlockBorder = Freeze(new SolidColorBrush(Color.FromArgb(28, 0, 0, 0)));
+    private static readonly Brush QuoteBorder = Freeze(new SolidColorBrush(Color.FromArgb(72, 0, 0, 0)));
+    private static readonly Brush DividerBrush = Freeze(new SolidColorBrush(Color.FromArgb(36, 0, 0, 0)));
+    private static readonly Brush TableBorder = Freeze(new SolidColorBrush(Color.FromArgb(44, 0, 0, 0)));
+    private static readonly Brush TableHeaderBackground = Freeze(new SolidColorBrush(Color.FromArgb(14, 0, 0, 0)));
+    internal static double HeadingSize(int level) => HeadingSizes[level - 1];
+    internal static double InlineCodeSize(double baseSize) => Math.Round(baseSize * 13.0 / BodyFontSize, 1);
+
+    private static SolidColorBrush Freeze(SolidColorBrush brush) { brush.Freeze(); return brush; }
     internal sealed record CodeBlockInfo(string Language);
     internal sealed record LinkInfo(string Url, bool IsImage);
     internal enum BlockStyle { Quote, Divider }
@@ -81,9 +100,16 @@ public static class MarkdownView
 
     private static FlowDocument Render(MarkdownDocument markdown, bool removeLegacyDividerBlank = true)
     {
-        var document = new FlowDocument { FontFamily=new FontFamily("Segoe UI, Microsoft YaHei UI"), FontSize=14,
-            Foreground=new SolidColorBrush(Color.FromRgb(38,38,38)), PagePadding=new Thickness(0),
-            ColumnWidth=double.PositiveInfinity };
+        var document = new FlowDocument
+        {
+            FontFamily = BodyFont,
+            FontSize = BodyFontSize,
+            LineHeight = BodyLineHeight,
+            LineStackingStrategy = LineStackingStrategy.MaxHeight,
+            Foreground = BodyForeground,
+            PagePadding = new Thickness(0),
+            ColumnWidth = double.PositiveInfinity
+        };
         document.Resources.Add(typeof(Paragraph), NoteLists.ParagraphStyle);
         RenderBlocks(markdown, document.Blocks, removeLegacyDividerBlank);
         if (document.Blocks.Count == 0) document.Blocks.Add(Paragraph(null));
@@ -112,12 +138,32 @@ public static class MarkdownView
             paragraph.ClearValue(ParagraphFormatProperty);
             paragraph.ClearValue(TextElement.FontSizeProperty);
             paragraph.ClearValue(TextElement.FontWeightProperty);
+            paragraph.ClearValue(System.Windows.Documents.Block.LineHeightProperty);
+            paragraph.ClearValue(TextElement.ForegroundProperty);
         }
         else
         {
             paragraph.SetValue(ParagraphFormatProperty, level);
             paragraph.FontSize = HeadingSizes[level - 1];
             paragraph.FontWeight = FontWeights.SemiBold;
+            paragraph.LineHeight = HeadingLineHeights[level - 1];
+            paragraph.Foreground = level <= 4 ? HeadingForeground : SubtleHeadingForeground;
+        }
+        SyncInlineCodeSizes(paragraph.Inlines, level == 0 ? BodyFontSize : HeadingSizes[level - 1]);
+    }
+
+    private static void SyncInlineCodeSizes(InlineCollection inlines, double baseSize)
+    {
+        var codeSize = InlineCodeSize(baseSize);
+        foreach (var inline in inlines)
+        {
+            if (inline is Run run)
+            {
+                if (run.FontFamily.Source == CodeFont.Source) run.FontSize = codeSize;
+                else run.ClearValue(TextElement.FontSizeProperty);
+            }
+            else if (inline is Span span)
+                SyncInlineCodeSizes(span.Inlines, baseSize);
         }
     }
 
@@ -125,9 +171,12 @@ public static class MarkdownView
     {
         paragraph.SetValue(ParagraphFormatProperty, new CodeBlockInfo(language ?? ""));
         paragraph.FontFamily = CodeFont;
-        paragraph.FontSize = 12;
-        paragraph.Background = new SolidColorBrush(Color.FromArgb(14, 0, 0, 0));
-        paragraph.Padding = new Thickness(8);
+        paragraph.FontSize = 12.5;
+        paragraph.LineHeight = 19.5;
+        paragraph.Background = CodeBlockBackground;
+        paragraph.BorderBrush = CodeBlockBorder;
+        paragraph.BorderThickness = new Thickness(1);
+        paragraph.Padding = new Thickness(11, 8, 11, 8);
         paragraph.Margin = new Thickness(0, 4, 0, 10);
     }
 
@@ -136,7 +185,10 @@ public static class MarkdownView
         paragraph.ClearValue(ParagraphFormatProperty);
         paragraph.ClearValue(TextElement.FontFamilyProperty);
         paragraph.ClearValue(TextElement.FontSizeProperty);
+        paragraph.ClearValue(System.Windows.Documents.Block.LineHeightProperty);
         paragraph.ClearValue(TextElement.BackgroundProperty);
+        paragraph.ClearValue(System.Windows.Documents.Block.BorderBrushProperty);
+        paragraph.ClearValue(System.Windows.Documents.Block.BorderThicknessProperty);
         paragraph.ClearValue(System.Windows.Documents.Block.PaddingProperty);
         paragraph.ClearValue(System.Windows.Documents.Block.MarginProperty);
     }
@@ -158,14 +210,16 @@ public static class MarkdownView
         => new()
         {
             NavigateUri = uri,
+            Foreground = LinkForeground,
             Tag = new LinkInfo(displayUrl ?? uri.OriginalString, false),
             ToolTip = displayUrl ?? uri.OriginalString
         };
 
     internal static Section Quote() => new()
     {
-        Tag = BlockStyle.Quote, BorderBrush = new SolidColorBrush(Color.FromArgb(70, 0, 0, 0)),
-        BorderThickness = new Thickness(3, 0, 0, 0), Padding = new Thickness(10, 0, 0, 0),
+        Tag = BlockStyle.Quote, BorderBrush = QuoteBorder,
+        BorderThickness = new Thickness(2.5, 0, 0, 0), Padding = new Thickness(11, 1, 2, 1),
+        Foreground = QuoteForeground,
         Margin = new Thickness(0, 4, 0, 10)
     };
 
@@ -174,9 +228,9 @@ public static class MarkdownView
 
     internal static BlockUIContainer Divider() => new(new Border
     {
-        Height = 1, Background = new SolidColorBrush(Color.FromArgb(45, 0, 0, 0)),
+        Height = 1, Background = DividerBrush,
         IsHitTestVisible = false
-    }) { Tag = BlockStyle.Divider, Margin = new Thickness(0, 4, 0, 3) };
+    }) { Tag = BlockStyle.Divider, Margin = new Thickness(0, 8, 0, 8) };
 
     internal static InlineUIContainer TaskMarker(bool isChecked) => new(new CheckBox
     {
@@ -215,14 +269,22 @@ public static class MarkdownView
                 return items;
             case ThematicBreakBlock: return Divider();
             case Markdig.Extensions.Tables.Table table:
-                var output = new System.Windows.Documents.Table { CellSpacing=0, Margin=new Thickness(0,4,0,10) };
+                var output = new System.Windows.Documents.Table { CellSpacing = 0, Margin = new Thickness(0, 4, 0, 10) };
                 var group = new TableRowGroup(); output.RowGroups.Add(group);
                 foreach (Markdig.Extensions.Tables.TableRow row in table)
                 {
                     var line = new System.Windows.Documents.TableRow(); group.Rows.Add(line);
                     foreach (Markdig.Extensions.Tables.TableCell cell in row)
                     {
-                        var column = new System.Windows.Documents.TableCell { Padding=new Thickness(5), BorderBrush=Brushes.Gray, BorderThickness=new Thickness(.5), FontWeight=row.IsHeader ? FontWeights.SemiBold : FontWeights.Normal };
+                        var column = new System.Windows.Documents.TableCell
+                        {
+                            Padding = new Thickness(8, 5, 8, 5),
+                            BorderBrush = TableBorder,
+                            BorderThickness = new Thickness(0.75),
+                            Background = row.IsHeader ? TableHeaderBackground : Brushes.Transparent,
+                            FontWeight = row.IsHeader ? FontWeights.SemiBold : FontWeights.Normal,
+                            Foreground = row.IsHeader ? HeadingForeground : BodyForeground
+                        };
                         foreach (var child in cell) column.Blocks.Add(RenderBlock(child, removeLegacyDividerBlank));
                         line.Cells.Add(column);
                     }
@@ -253,6 +315,7 @@ public static class MarkdownView
         if (style.HasFlag(InlineStyle.Code))
         {
             run.FontFamily = CodeFont;
+            run.FontSize = InlineCodeSize(BodyFontSize);
             run.Background = InlineCodeBackground;
         }
         return run;

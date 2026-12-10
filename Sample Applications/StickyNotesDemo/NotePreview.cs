@@ -23,7 +23,7 @@ internal sealed class NotePreview
         var document = new FlowDocument
         {
             FontFamily = source.FontFamily,
-            FontSize = 14,
+            FontSize = 13.5,
             Foreground = source.Foreground,
             PagePadding = new Thickness(0),
             ColumnWidth = double.PositiveInfinity
@@ -50,18 +50,22 @@ internal sealed class NotePreview
             switch (block)
             {
                 case Paragraph paragraph:
+                    var level = MarkdownView.HeadingLevel(paragraph);
+                    var isCodeBlock = MarkdownView.FormatOf(paragraph) is MarkdownView.CodeBlockInfo;
                     var copy = new Paragraph
                     {
                         FontWeight = paragraph.FontWeight,
                         FontFamily = paragraph.FontFamily,
+                        FontSize = level switch { 1 => 15.5, 2 => 14.5, >= 3 => 14, _ => isCodeBlock ? 12 : 13.5 },
+                        Foreground = paragraph.Foreground,
                         TextDecorations = paragraph.TextDecorations,
                         Background = paragraph.Background,
                         BorderBrush = paragraph.BorderBrush,
                         BorderThickness = paragraph.BorderThickness,
-                        Padding = paragraph.Padding,
-                        Margin = new Thickness(0),
-                        LineHeight = 20,
-                        LineStackingStrategy = LineStackingStrategy.BlockLineHeight
+                        Padding = isCodeBlock ? new Thickness(7, 4, 7, 4) : paragraph.Padding,
+                        Margin = new Thickness(0, 0, 0, level > 0 ? 4 : 3),
+                        LineHeight = level == 1 ? 22 : isCodeBlock ? 18 : 20.5,
+                        LineStackingStrategy = LineStackingStrategy.MaxHeight
                     };
                     target.Add(copy);
                     remainingParagraphs--;
@@ -70,7 +74,7 @@ internal sealed class NotePreview
                     break;
                 case BlockUIContainer divider when MarkdownView.IsDivider(divider):
                     var rule = MarkdownView.Divider();
-                    rule.Margin = new Thickness(0);
+                    rule.Margin = new Thickness(0, 4, 0, 4);
                     target.Add(rule);
                     remainingParagraphs--;
                     break;
@@ -97,8 +101,9 @@ internal sealed class NotePreview
                     {
                         BorderBrush = section.BorderBrush,
                         BorderThickness = section.BorderThickness,
+                        Foreground = section.Foreground,
                         Padding = section.Padding,
-                        Margin = new Thickness(0)
+                        Margin = new Thickness(0, 0, 0, 3)
                     };
                     target.Add(sectionCopy);
                     CopyBlocks(section.Blocks, sectionCopy.Blocks);
@@ -123,7 +128,9 @@ internal sealed class NotePreview
                                 {
                                     BorderBrush = cell.BorderBrush,
                                     BorderThickness = cell.BorderThickness,
-                                    Padding = new Thickness(3),
+                                    Background = cell.Background,
+                                    Foreground = cell.Foreground,
+                                    Padding = new Thickness(5, 3, 5, 3),
                                     FontWeight = cell.FontWeight
                                 };
                                 rowCopy.Cells.Add(cellCopy);
@@ -171,6 +178,7 @@ internal sealed class NotePreview
             copy.FontWeight = inline.FontWeight;
             copy.FontStyle = inline.FontStyle;
             copy.FontFamily = inline.FontFamily;
+            if (inline.FontFamily.Source == MarkdownView.CodeFont.Source) copy.FontSize = 12.5;
             copy.TextDecorations = inline.TextDecorations;
             copy.Foreground = inline.Foreground;
             copy.Background = inline.Background;

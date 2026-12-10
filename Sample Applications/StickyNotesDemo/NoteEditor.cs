@@ -241,6 +241,7 @@ internal sealed partial class NoteEditor : RichTextBox
             if (input == Backtick)
             {
                 Selection.ApplyPropertyValue(TextElement.FontFamilyProperty, Document.FontFamily);
+                Selection.ApplyPropertyValue(TextElement.FontSizeProperty, paragraph.FontSize);
                 Selection.ApplyPropertyValue(TextElement.BackgroundProperty, Brushes.Transparent);
             }
             if (!atTrigger)
