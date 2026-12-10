@@ -742,14 +742,13 @@ public sealed class Window2 : Window
         var fitted = FitVisibleContent(display, contentHeight, folded, Data.ManualMinimumHeight);
         if (Data.CompactHeight is not double compactHeight) return (fitted, fitted);
 
-        var reading = display.WindowHeight(0, compactHeight, MinimumDraggedPaperHeight);
-        if (folded) reading = Math.Min(reading, fitted);
+        var reading = Math.Min(display.WindowHeight(0, compactHeight, MinimumDraggedPaperHeight), fitted);
         if (!editing) return (reading, reading);
         if (compactEditHeight is not { } resize) return (fitted, reading);
 
         var growth = Math.Max(0, contentHeight - resize.ContentAtResize);
         var window = display.WindowHeight(growth > 0 ? compactHeight + growth : 0, compactHeight, MinimumDraggedPaperHeight);
-        return (folded ? Math.Min(window, fitted) : window, reading);
+        return (Math.Min(window, fitted), reading);
     }
 
     private void QueueHeightFit()
@@ -843,9 +842,15 @@ public sealed class Window2 : Window
         compactEditHeight = null;
         editor.IsReadOnly = !value;
         editor.ContextMenu = value ? editContext : chrome.ContextMenu;
-        chrome.SetEditing(value, animate && IsVisible && SystemParameters.ClientAreaAnimation);
+        var shouldAnimate = animate && IsVisible && SystemParameters.ClientAreaAnimation;
+        if (value && Data.CompactHeight.HasValue && CanFit && editor.ExtentHeight > 0)
+            FitContentHeight();
+        chrome.SetEditing(value, shouldAnimate, !value && Data.CompactHeight.HasValue ? () =>
+        {
+            if (!editing && Data.CompactHeight.HasValue) QueueHeightFit();
+        } : null);
         UpdatePlaceholder();
-        if (Data.CompactHeight.HasValue) QueueHeightFit();
+        if (value && Data.CompactHeight.HasValue && (!CanFit || editor.ExtentHeight <= 0)) QueueHeightFit();
         if (value) QueueFormattingRefresh();
     }
 

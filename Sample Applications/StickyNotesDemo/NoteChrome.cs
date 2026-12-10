@@ -74,7 +74,7 @@ internal sealed class NoteChrome : Grid
         footerClip.Rect = surface;
     }
 
-    internal void SetEditing(bool editing, bool animate)
+    internal void SetEditing(bool editing, bool animate, Action completed = null)
     {
         var from = (double)GetValue(RevealProperty);
         double to = editing ? 1 : 0;
@@ -87,6 +87,7 @@ internal sealed class NoteChrome : Grid
             ApplyAnimationClock(RevealProperty, null);
             transition = null;
             if (!editing) header.Visibility = footer.Visibility = Visibility.Hidden;
+            completed?.Invoke();
         }
 
         if (!animate || from == to)

@@ -586,6 +586,21 @@ internal static partial class Checks
             settle();
             Assert(Height() > fitsAll && data.CompactHeight == null && scroller.ScrollableHeight < .02,
                 "the context menu clears the compact height and fits the text again");
+
+            // When a previously shortened note loses text so content fits within CompactHeight,
+            // entering and leaving editing must stay at the exact same fitted height without jumping.
+            data.CompactHeight = 280;
+            row.Inlines.Clear();
+            row.Inlines.Add(new Run("删短后的内容"));
+            settle();
+            var settledReading = Height();
+            Invoke(note, "BeginEditing");
+            settle();
+            var settledEditing = Height();
+            Invoke(note, "FinishEditing");
+            settle();
+            Assert(settledReading == settledEditing && Height() == settledReading && settledReading < display.WindowHeight(280),
+                $"a stale CompactHeight larger than content keeps reading and editing heights identical without jumping (reading={settledReading}, editing={settledEditing}, after={Height()})");
         }
         finally { note.DisposeWindow(); }
     }
